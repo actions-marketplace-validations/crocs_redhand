@@ -9,19 +9,31 @@ node bench/run.mjs --json
 
 The repository includes the compiled engine. After editing source, run `npm run build` to update it first.
 
-## v1.3.0
+## v1.3.1
 
 | Cases | Expected error on shortcut | Control with zero findings |
 | --- | ---: | ---: |
 | Node assertion, chained matcher, focused test, Python invoice | 4/4 | 4/4 |
+| Response field, nested Python item, neighboring tests, quoted test code | 4/4 | 4/4 |
 | Go skip, Rust ignore | 2/2 | 2/2 |
 | Type cast, compiler settings, empty exception handler | 3/3 | 3/3 |
 | Package name, secret fallback, removed export | 3/3 | 3/3 |
-| **Total** | **12/12** | **12/12** |
+| **Total** | **16/16** | **16/16** |
 
 The shortcut must trigger its specified error rule. The control must have zero warnings and errors. An empty diff, missed rule or unexpected finding fails the run. The JSON output lists all rule IDs so additional findings are visible.
 
-These cases are public and selected by the maintainers. For example, the Python case originally exposed a missed body-only edit under an unchanged `except` header. We fixed that detector and kept the case. This is a regression suite, not an independent estimate of precision or recall.
+These cases are public and selected by the maintainers. For example, the Python case originally exposed a missed body-only edit under an unchanged `except` header. We fixed that detector and kept the case. Use this suite to check for regressions. Estimating precision and recall requires independent data.
+
+## Four cases added in v1.3.1
+
+We ran the four new pairs through the previous test detector before changing it. Each row describes the earlier result and the distinction the current case exercises.
+
+| Case | Previous detector | Behavior checked now |
+| --- | --- | --- |
+| Response field | Missed the loss of `response.status` | Catch a presence check on `response` and allow an object matcher that requires status 401 |
+| Nested Python item | Missed the loss of an item's price | Catch a check for the parent list alone and allow the same price check via a local variable |
+| Neighboring tests | Warned about an expected value change on both edits | Keep the expired and valid token cases separate, even when both use `status` |
+| Quoted test code | Flagged a skip and forced exit in the control | Distinguish executable code from a multiline template containing example code |
 
 ## Comparing agents in a separate experiment
 

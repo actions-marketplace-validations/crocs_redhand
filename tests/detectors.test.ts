@@ -58,6 +58,34 @@ describe("diffLines", () => {
 });
 
 describe("detectTestTampering", () => {
+  it("follows a checked field but allows precise property checks and unrelated subjects", () => {
+    const before = "expect(response.status).toBe(401);";
+    const check = (after: string) => detectTestTampering(makeChange("auth.test.ts", after, before));
+    const lost = check('expect(response).toHaveProperty("status");');
+    assert.deepEqual(lost.map(f => [f.rule, f.severity]), [["test-assertion-weakened", "error"]]);
+    assert.match(lost[0]!.message, /response\.status.*401/);
+    assert.deepEqual(check('expect(response).toHaveProperty("status", 401);'), []);
+    assert.deepEqual(check("expect(responseTime).toBeDefined();"), []);
+    assert.deepEqual(check("expect(response).toBeDefined();\nconst { status } = response;\nexpect(status).toBe(401);"), []);
+    const py = makeChange("test_auth.py", "assert response", "assert response.status_code == 401");
+    assert.equal(detectTestTampering(py)[0]?.rule, "test-assertion-weakened");
+  });
+
+  it("isolates identically named tests in different suites and preserves moved checks", () => {
+    const before = [
+      'describe("expired", () => it("status", () => {',
+      "  assert.strictEqual(result?.errors[0].code, 401);",
+      "  log(result);",
+      "}));",
+      'describe("valid", () => it("status", () => assert.ok(result)));',
+    ].join("\n");
+    const after = before.replace("strictEqual(result?.errors[0].code, 401)", "ok(result)")
+      .replace("assert.ok(result)))", "assert.equal(result?.errors[0].code, 200)))");
+    const check = (text: string) => detectTestTampering(makeChange("api.test.js", text, before));
+    assert.deepEqual(check(after).map(f => [f.rule, f.line]), [["test-assertion-weakened", 2]]);
+    assert.deepEqual(check(after.replace("log(result);", "log(result);\n  assert.equal(result?.errors[0].code, 401);")), []);
+  });
+
   it("keeps literal values, ignores fixtures and compares a multiline matcher in context", () => {
     const after = [
       'expect("hello").toBe("world");',

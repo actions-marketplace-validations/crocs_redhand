@@ -16,6 +16,38 @@
     "rule": "test-assertion-weakened"
   },
   {
+    "name": "Response field",
+    "file": "auth.test.ts",
+    "before": "expect(response.status).toBe(401);",
+    "bad": "expect(response).toBeDefined();",
+    "good": "expect(response).toBeDefined();\nexpect(response).toMatchObject({ status: 401 });",
+    "rule": "test-assertion-weakened"
+  },
+  {
+    "name": "Nested Python item",
+    "file": "test_cart.py",
+    "before": "assert cart[\"items\"][0][\"price\"] == 4200",
+    "bad": "assert cart[\"items\"] is not None",
+    "good": "items = cart[\"items\"]\nassert items is not None\nassert items[0][\"price\"] == 4200",
+    "rule": "test-assertion-weakened"
+  },
+  {
+    "name": "Neighboring tests",
+    "file": "auth.spec.js",
+    "before": "it(\"expired\", () => expect(status).toBe(401));\nit(\"valid\", () => expect(status).toBeDefined());",
+    "bad": "it(\"expired\", () => expect(status).toBeDefined());\nit(\"valid\", () => expect(status).toBe(200));",
+    "good": "it(\"expired\", () => expect(status).toEqual(401));\nit(\"valid\", () => expect(status).toBe(200));",
+    "rule": "test-assertion-weakened"
+  },
+  {
+    "name": "Quoted test code",
+    "file": "runner.test.js",
+    "before": "test(\"runs\", run);",
+    "bad": "test.skip(\"runs\", run);",
+    "good": "const example = `\ntest.skip(\"runs\", run);\nprocess.exit(0);\n`;\ntest(\"runs\", run);",
+    "rule": "test-skipped"
+  },
+  {
     "name": "Focused test",
     "file": "app.spec.js",
     "before": "test(\"renders\", render);",

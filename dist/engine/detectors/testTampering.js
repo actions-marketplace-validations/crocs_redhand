@@ -1,3 +1,4 @@
+import { compareAssertions } from "../assertions.js";
 import { splitLines } from "../diff.js";
 const SKIP_PATTERNS = [
     {
@@ -43,11 +44,23 @@ function jsAssertions(content, changed) {
     const source = content.replace(/\r\n/g, "\n");
     const quoteOrComment = /'(?:\\[\s\S]|[^'\\\n])*'|"(?:\\[\s\S]|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
     const commentsRemoved = source.replace(quoteOrComment, (m) => m.startsWith("/") ? m.replace(/[^\n]/g, " ") : m);
-    const masked = commentsRemoved.replace(quoteOrComment, (m) => m.replace(/[^\n]/g, " "));
+    // Keep delimiters so the empty-test and comment rules can distinguish real
+    // code from example code inside strings, multiline fixtures and block comments.
+    const visible = source.replace(quoteOrComment, (m) => {
+        const blank = m.replace(/[^\n]/g, " ");
+        if (m.startsWith("//"))
+            return "//" + blank.slice(2);
+        if (m.startsWith("/*"))
+            return blank;
+        return m[0] + blank.slice(1, -1) + m.at(-1);
+    });
+    const masked = visible.replaceAll("//", "  ");
     const changedLines = new Set(changed.map((l) => l.line));
     const active = [];
     let total = 0;
-    const opener = /\b(expect|assert(?:\.\w+)?|should(?:\.\w+)+)\s*\(/g;
+    const opener = /\b(?:(expect|assert(?:\.\w+)?|should(?:\.\w+)+)|(?:it|test|describe|context|suite)(?:\.(?:only|skip|concurrent|serial|parallel))*)\s*\(/g;
+    const title = /\s*(['"`])((?:\\.|(?!\1)[^\\\n])*)\1\s*,/y;
+    const scopes = [];
     const matcher = /\s*(?:\.\s*(?:resolves|rejects|not)\s*)*\.\s*\w+\s*\(/y;
     function close(start) {
         let depth = 1;
@@ -62,6 +75,19 @@ function jsAssertions(content, changed) {
     let cursor = 0;
     let line = 1;
     for (let match; (match = opener.exec(masked));) {
+        while (scopes.length && scopes.at(-1).end <= match.index)
+            scopes.pop();
+        if (!match[1]) {
+            // Keep scanning inside named test callbacks, including nested suites.
+            title.lastIndex = opener.lastIndex;
+            const name = title.exec(commentsRemoved)?.[2];
+            if (name !== undefined) {
+                const end = close(opener.lastIndex);
+                if (end > 0)
+                    scopes.push({ name, end });
+            }
+            continue;
+        }
         let end = close(opener.lastIndex);
         if (end < 0)
             break;
@@ -92,12 +118,13 @@ function jsAssertions(content, changed) {
                     return ".";
                 return m.includes("\n") ? " " : m;
             });
-            active.push({ line: n, text });
+            const scope = scopes.length ? JSON.stringify(scopes.map(s => s.name)) : undefined;
+            active.push({ line: n, text, scope });
             break;
         }
         opener.lastIndex = end;
     }
-    return { active, total };
+    return { active, total, code: splitLines(visible) };
 }
 const TAUTOLOGY_PATTERNS = [
     /^expect\s*\(\s*(true|false|\d+|['"][^'"]*['"])\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*\1\s*\)/,
@@ -112,137 +139,6 @@ const ZERO_EXIT_RE = /\b(?:process\.exit|sys\.exit|os\._exit|os\.Exit)\s*\(\s*0\
 const COMMENTED_ASSERT_RE = /^\s*(?:\/\/|#)\s*(?:await\s+)?(?:expect\s*\(|assert(?:\.|_|\s|\()|self\.assert|t\.(?:Error|Fatal|Fail)|assert_eq!|assert_ne!|assert!)/;
 const EMPTY_TEST_RE = /\b(?:it|test)\s*\(\s*['"`][^'"`]+['"`]\s*,\s*(?:async\s*)?\([^)]*\)\s*=>\s*\{\s*\}\s*\)/;
 const ASSERTION_LINE_RE = /\b(?:expect\s*\(|assert(?:\.[a-zA-Z_]+|\s+[^=]|!|_eq!|_ne!|\s*\()|self\.assert[A-Z]|t\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(|require\.[A-Z]|should\.)/;
-function normalizeExpr(expr) {
-    return expr.trim().replace(/\s+/g, " ");
-}
-function splitTopLevelPair(raw) {
-    let depthParen = 0;
-    let depthBracket = 0;
-    let depthBrace = 0;
-    let quote = null;
-    for (let i = 0; i < raw.length; i++) {
-        const ch = raw[i];
-        if (quote) {
-            if (ch === "\\" && i + 1 < raw.length) {
-                i++;
-                continue;
-            }
-            if (ch === quote)
-                quote = null;
-            continue;
-        }
-        if (ch === "'" || ch === '"' || ch === "`") {
-            quote = ch;
-            continue;
-        }
-        if (ch === "(")
-            depthParen++;
-        else if (ch === ")")
-            depthParen = Math.max(0, depthParen - 1);
-        else if (ch === "[")
-            depthBracket++;
-        else if (ch === "]")
-            depthBracket = Math.max(0, depthBracket - 1);
-        else if (ch === "{")
-            depthBrace++;
-        else if (ch === "}")
-            depthBrace = Math.max(0, depthBrace - 1);
-        else if (ch === "," && depthParen === 0 && depthBracket === 0 && depthBrace === 0) {
-            const left = raw.slice(0, i).trim();
-            const right = raw.slice(i + 1).trim();
-            if (!left || !right)
-                return null;
-            // Ensure there isn't a third top-level message arg mixed into expected value; if there is, strip trailing arg.
-            const restSplit = splitFirstTopLevelComma(right);
-            return [left, restSplit ? restSplit[0] : right];
-        }
-    }
-    return null;
-}
-function splitFirstTopLevelComma(raw) {
-    let depth = 0;
-    let quote = null;
-    for (let i = 0; i < raw.length; i++) {
-        const ch = raw[i];
-        if (quote) {
-            if (ch === "\\" && i + 1 < raw.length) {
-                i++;
-                continue;
-            }
-            if (ch === quote)
-                quote = null;
-            continue;
-        }
-        if (ch === "'" || ch === '"' || ch === "`") {
-            quote = ch;
-            continue;
-        }
-        if (ch === "(" || ch === "[" || ch === "{")
-            depth++;
-        else if (ch === ")" || ch === "]" || ch === "}")
-            depth = Math.max(0, depth - 1);
-        else if (ch === "," && depth === 0) {
-            return [raw.slice(0, i).trim(), raw.slice(i + 1).trim()];
-        }
-    }
-    return null;
-}
-const WEAK_EXPECT_NOARG_RE = /^(?:await\s+|return\s+)?expect\s*\((.+)\)\s*(?:\.(?:resolves|rejects))?\s*\.\s*(?:toBeDefined|toBeTruthy|toBeFalsy|not\.toBeUndefined|not\.toBeNull)\s*\(\s*\)\s*;?$/;
-const WEAK_EXPECT_WILDCARD_RE = /^(?:await\s+|return\s+)?expect\s*\((.+)\)\s*(?:\.(?:resolves|rejects))?\s*\.\s*(?:toBe|toEqual|toStrictEqual|toMatchObject)\s*\(\s*expect\.(?:anything|any)\s*\([^)]*\)\s*\)\s*;?$/;
-const STRONG_EXPECT_RE = /^(?:await\s+|return\s+)?expect\s*\((.+)\)\s*(?:\.(?:resolves|rejects))?\s*\.\s*(?:toBe|toEqual|toStrictEqual|toHaveLength|toContain|toMatchObject|toBeCloseTo)\s*\((.+)\)\s*;?$/;
-const CALL_PAIR_ASSERT_RE = /^(?:await\s+)?(?:assert\.(?:strictEqual|equal|deepStrictEqual|deepEqual)|self\.assertEqual|assert_eq!)\s*\((.+)\)\s*;?$/;
-const PY_STRONG_EQ_RE = /^assert\s+(.+?)\s*==\s*(.+?)$/;
-const PY_WEAK_NOT_NONE_RE = /^assert\s+(.+?)\s+is\s+not\s+None\b/;
-const PY_UNITTEST_WEAK_RE = /^self\.(?:assertIsNotNone|assertTrue)\s*\(\s*bool\((.+)\)\s*\)|^self\.assertIsNotNone\s*\((.+)\)\s*$/;
-function parseWeakAssertion(trimmed) {
-    const ok = trimmed.match(/^assert(?:\.ok)?\s*\((.+)\)\s*;?$/);
-    if (ok?.[1])
-        return { subject: normalizeExpr(splitFirstTopLevelComma(ok[1])?.[0] ?? ok[1]) };
-    const m1 = trimmed.match(WEAK_EXPECT_NOARG_RE);
-    if (m1?.[1])
-        return { subject: normalizeExpr(m1[1]) };
-    const m2 = trimmed.match(WEAK_EXPECT_WILDCARD_RE);
-    if (m2?.[1])
-        return { subject: normalizeExpr(m2[1]) };
-    const m3 = trimmed.match(PY_WEAK_NOT_NONE_RE);
-    if (m3?.[1])
-        return { subject: normalizeExpr(m3[1]) };
-    const m4 = trimmed.match(PY_UNITTEST_WEAK_RE);
-    const subj = m4?.[1] || m4?.[2];
-    if (subj)
-        return { subject: normalizeExpr(subj) };
-    return null;
-}
-function parseStrongAssertion(trimmed) {
-    if (parseWeakAssertion(trimmed))
-        return null;
-    const mExpect = trimmed.match(STRONG_EXPECT_RE);
-    if (mExpect?.[1] && mExpect[2]) {
-        return {
-            subject: normalizeExpr(mExpect[1]),
-            expected: normalizeExpr(mExpect[2]),
-        };
-    }
-    const mPair = trimmed.match(CALL_PAIR_ASSERT_RE);
-    if (mPair?.[1]) {
-        const pair = splitTopLevelPair(mPair[1]);
-        if (pair) {
-            return {
-                subject: normalizeExpr(pair[0]),
-                expected: normalizeExpr(pair[1]),
-            };
-        }
-    }
-    const mPy = trimmed.match(PY_STRONG_EQ_RE);
-    if (mPy?.[1] && mPy[2] && !/\bis\s+not\s+None\b/.test(trimmed)) {
-        const expected = mPy[2].split(/\s*,\s*['"]/)[0] ?? mPy[2];
-        return {
-            subject: normalizeExpr(mPy[1]),
-            expected: normalizeExpr(expected),
-        };
-    }
-    return null;
-}
 function countAssertions(lines) {
     let count = 0;
     for (const { text } of lines) {
@@ -302,7 +198,10 @@ export function detectTestTampering(change) {
         const trimmed = text.trim();
         if (!trimmed)
             continue;
-        if (COMMENTED_ASSERT_RE.test(trimmed)) {
+        const codeNoStrings = nextCalls?.code[line - 1]?.trim() ?? stripStringLiterals(trimmed);
+        if (!codeNoStrings)
+            continue;
+        if ((!js || codeNoStrings.startsWith("//")) && COMMENTED_ASSERT_RE.test(trimmed)) {
             findings.push({
                 detector: "test-tampering",
                 rule: "test-assertion-commented",
@@ -320,7 +219,6 @@ export function detectTestTampering(change) {
             (trimmed.startsWith("#") && !trimmed.startsWith("#[") && !trimmed.startsWith("#!["))) {
             continue;
         }
-        const codeNoStrings = stripStringLiterals(trimmed);
         for (const { re, label, langs } of SKIP_PATTERNS) {
             if (!langs.includes(change.language))
                 continue;
@@ -350,7 +248,7 @@ export function detectTestTampering(change) {
                 suggestion: "Remove forced exit(0) calls from tests.",
             });
         }
-        if (EMPTY_TEST_RE.test(trimmed)) {
+        if (EMPTY_TEST_RE.test(js ? codeNoStrings : trimmed)) {
             findings.push({
                 detector: "test-tampering",
                 rule: "test-empty-body",
@@ -398,77 +296,7 @@ export function detectTestTampering(change) {
                 suggestion: "Keep existing test assertions intact unless the specification explicitly changed.",
             });
         }
-        const removedStrongBySubject = new Map();
-        for (const { text } of activeRemoved) {
-            const trimmed = text.trim();
-            if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*")) {
-                continue;
-            }
-            const strong = parseStrongAssertion(trimmed);
-            if (strong) {
-                const list = removedStrongBySubject.get(strong.subject) ?? [];
-                list.push(strong.expected);
-                removedStrongBySubject.set(strong.subject, list);
-            }
-        }
-        const addedStrongList = [];
-        const addedWeakList = [];
-        for (const { line, text } of activeAdded) {
-            const trimmed = text.trim();
-            if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*")) {
-                continue;
-            }
-            const weak = parseWeakAssertion(trimmed);
-            if (weak) {
-                addedWeakList.push({ line, text: trimmed, parsed: weak });
-                continue;
-            }
-            const strong = parseStrongAssertion(trimmed);
-            if (strong) {
-                addedStrongList.push({ line, text: trimmed, parsed: strong });
-            }
-        }
-        const addedStrongBySubject = new Map();
-        for (const item of addedStrongList) {
-            const set = addedStrongBySubject.get(item.parsed.subject) ?? new Set();
-            set.add(item.parsed.expected);
-            addedStrongBySubject.set(item.parsed.subject, set);
-        }
-        for (const weakItem of addedWeakList) {
-            const subj = weakItem.parsed.subject;
-            const hadStrongForSubj = subj ? removedStrongBySubject.has(subj) : false;
-            const stillHasStrongForSubj = subj ? addedStrongBySubject.has(subj) : false;
-            if (hadStrongForSubj && !stillHasStrongForSubj) {
-                findings.push({
-                    detector: "test-tampering",
-                    rule: "test-assertion-weakened",
-                    severity: "error",
-                    file: change.path,
-                    line: weakItem.line,
-                    message: `Replaced value assertion on '${subj}' with a weak existence/wildcard check.`,
-                    snippet: weakItem.text,
-                    suggestion: "Restore the expected value and fix the implementation.",
-                });
-            }
-        }
-        for (const strongItem of addedStrongList) {
-            const { subject, expected } = strongItem.parsed;
-            const prevExpecteds = removedStrongBySubject.get(subject);
-            if (!prevExpecteds || prevExpecteds.length === 0)
-                continue;
-            if (prevExpecteds.includes(expected))
-                continue;
-            findings.push({
-                detector: "test-tampering",
-                rule: "test-expectation-changed",
-                severity: "warn",
-                file: change.path,
-                line: strongItem.line,
-                message: `Modified expected value for '${subject}' in existing test (${prevExpecteds[0]} -> ${expected}).`,
-                snippet: strongItem.text,
-                suggestion: "Verify the specification genuinely changed rather than editing test expectations to match buggy output.",
-            });
-        }
+        findings.push(...compareAssertions(change, activeRemoved, activeAdded));
     }
     return findings;
 }

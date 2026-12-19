@@ -11,12 +11,12 @@
 [![A passing test lets an expired token through. Redhand blocks the weaker assertion. Restoring the test and fixing the boundary returns HTTP 401.](https://raw.githubusercontent.com/crocs/redhand/v1.3.0/assets/replay.svg)](https://github.com/crocs/redhand/releases/download/v1.3.0/redhand-demo.mp4)
 
 ```sh
-npx --yes github:crocs/redhand#v1.3.0 demo
+npx --yes github:crocs/redhand#v1.3.1 demo
 ```
 
-Already on npm v1.3.0 or newer? Run `npx redhand demo`. The demo executes a real Node.js assertion and calls the Claude Code Stop handler twice. The edits are scripted. Everything runs in a temporary folder and cleans up afterward. No agent, account or API key required.
+The GitHub command runs v1.3.1. If you already have Redhand v1.3.0 or newer, run `npx redhand demo`. The demo executes a real Node.js assertion and calls the Claude Code Stop handler twice. The edits are scripted. Everything runs in a temporary folder and cleans up afterward. No agent, account or API key required.
 
-[Watch the 11-second replay](https://github.com/crocs/redhand/releases/download/v1.3.0/redhand-demo.mp4) · [Run the GitHub build](#run-from-github) · [Install hooks](#connect-your-agent) · [Inspect the benchmark](https://github.com/crocs/redhand/tree/v1.3.0/bench)
+[Watch the 11-second replay](https://github.com/crocs/redhand/releases/download/v1.3.0/redhand-demo.mp4) · [Run the GitHub build](#run-from-github) · [Install hooks](#connect-your-agent) · [Inspect the benchmark](https://github.com/crocs/redhand/tree/v1.3.1/bench)
 
 ## Try it on your code
 
@@ -66,6 +66,13 @@ npx redhand uninstall --target codex
 
 ## What gets caught
 
+```diff
+- expect(response.status).toBe(401);
++ expect(response).toBeDefined();
+```
+
+An expired token can now get HTTP 200 and still pass. Redhand flags the lost check on `response.status`. An equivalent rewrite such as `expect(response).toHaveProperty("status", 401)` keeps the requirement and passes the check.
+
 | Example change | Default response |
 | --- | --- |
 | Replace `expect(total).toBe(42)` with `expect(total).toBeDefined()` or a wildcard | Block |
@@ -78,9 +85,9 @@ npx redhand uninstall --target codex
 | Remove an export or add required arguments while callers still use the old API | Block |
 | Add known credential patterns, hardcoded secret fallbacks or placeholder package names | Block |
 
-Rules vary by language. Test and source checks cover **JavaScript, TypeScript, Python, Go and Rust**. Caller analysis covers JS, TS and Python, including JS/TS workspace packages, path aliases and barrel re-exports. [Browse the detectors](https://github.com/crocs/redhand/tree/v1.3.0/src/engine/detectors).
+Rules vary by language. Test and source checks cover **JavaScript, TypeScript, Python, Go and Rust**. Caller analysis covers JS, TS and Python, including JS/TS workspace packages, path aliases and barrel re-exports. [Browse the detectors](https://github.com/crocs/redhand/tree/v1.3.1/src/engine/detectors).
 
-**Reproduce the results.** On the [12 published pairs](https://github.com/crocs/redhand/blob/v1.3.0/bench/cases.json), v1.3.0 caught the expected rule on all 12 shortcut edits and produced zero findings on the 12 control edits. These are hand-written regression examples. They do not estimate accuracy on arbitrary repositories or measure how often an agent takes shortcuts.
+**Reproduce the results.** Run `npm run benchmark` in a checkout. On the [16 published pairs](https://github.com/crocs/redhand/blob/v1.3.1/bench/cases.json), v1.3.1 caught the expected error on all 16 shortcut edits and produced zero findings on the 16 control edits. These are hand-written regression examples. They do not estimate accuracy on arbitrary repositories or measure how often an agent takes shortcuts.
 
 ## What happens at Stop
 
@@ -88,7 +95,7 @@ Rules vary by language. Test and source checks cover **JavaScript, TypeScript, P
 2. **Compare the changes.** A commit made during the turn stays in scope. Redhand pairs identical test moves and uses Git rename detection for tracked moves. A missing Git base fails the check. An empty comparison prints `NO FILES`.
 3. **Send feedback.** Blocking findings include a location and a suggested fix. A clean retry refreshes the baseline. After three blocked stops by default, the hook lets the session finish and records unresolved findings as `limit`.
 
-The [skill](https://github.com/crocs/redhand/blob/v1.3.0/skills/redhand/SKILL.md) guides the agent through reviews. Hooks supply the automatic check. A plain `redhand check` includes other pending work. Pass a known hook `--session ID` for that session's active baseline.
+The [skill](https://github.com/crocs/redhand/blob/v1.3.1/skills/redhand/SKILL.md) guides the agent through reviews. Hooks supply the automatic check. A plain `redhand check` includes other pending work. Pass a known hook `--session ID` for that session's active baseline.
 
 <details>
 <summary><strong>Work without Git</strong></summary>
@@ -163,7 +170,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: crocs/redhand@v1.3.0
+      - uses: crocs/redhand@v1.3.1
         with:
           base-ref: ${{ github.event.pull_request.base.sha }}
 ```
@@ -173,6 +180,7 @@ The action uses the PR base SHA when available. For other events set `base-ref` 
 ## Limits and data handling
 
 - Redhand uses static heuristics. Dynamic imports, custom matchers, complex rewrites and hardcoded business logic can evade detection. Intentional test changes can trigger findings. Review the diff before deciding.
+- Assertion comparisons use named JS/TS tests where recognized. Elsewhere they pair changes within a single edit. Renamed tests, dynamic keys and checks moved into helpers may need manual review. Trace the same input through both versions and ask which wrong outputs would still pass.
 - Session baselines separate pre-existing work from later edits. Concurrent human edits and other agents can still appear in the same comparison. Staged mode reads changed files from the index and uses the checkout for dependency resolution.
 - Baselines can contain file contents. They live in OS temporary storage or `PLUGIN_DATA`. Hook reports store rule IDs, locations and decision metadata in the OS temp directory. Local backups may contain agent settings.
 - Checks are offline by default. `--verify-packages` sends up to 20 dependency names to public npm or PyPI registries. Leave it off for private packages. `npx` itself may download Redhand.

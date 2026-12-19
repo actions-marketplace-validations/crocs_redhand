@@ -35,9 +35,19 @@ Choose the row matching the request. Compare separate repositories or submodules
 
 Apply only relevant checks. Rule coverage varies across JS, TS, Python, Go and Rust. For other stacks rely on the actual diff and native project tools. A file counted by Redhand may have no applicable language rules.
 
-- **Tests.** Compare the old and new assertions on the same input. For example, `assert.ok(status)` accepts HTTP 200 where `assert.equal(status, 401)` required rejection. Follow renamed tests, fixtures and mocks to verify the same behavior is exercised. For an explicitly changed requirement, keep an equally precise assertion for the new behavior.
+- **Tests.** Trace the original input through setup, mocks, the call under test and the checked result. Inspect renamed cases, helpers and parameter rows. Credit coverage elsewhere only when it exercises the same input and behavior.
 - **Implementation.** Trace an input to an observable result. Check a boundary or error path for swallowed failures, answers tailored to fixtures, fake success or production stubs. Distinguish deliberate test doubles from replacements for real code.
 - **Verification.** Inspect edits to scripts, CI filters, compiler settings, suppressions and Redhand configuration. Check that failures still propagate. Keep hooks enabled and leave waivers to the developer.
+
+### When a test changes
+
+Pick one wrong result the original assertion rejected. Read both versions against it, including any checks moved into helpers or custom matchers. Use the project's own assertion semantics.
+
+For an expired token, try a response with status `200`. A check for `response.status === 401` rejects it. Checking only that `response` exists or has a `status` field accepts it. A matching check such as `toMatchObject({ status: 401 })` still rejects it.
+
+- If the wrong result now passes, name the input, lost condition and consequence. Confirm that the code really runs, especially for snippets in fixtures, generated examples and disabled suites.
+- If an equivalent check still rejects it, preserve the refactor. Check for other lost conditions before clearing the finding.
+- If the requested behavior changed, verify the new expected result against the requirement. When the intended behavior is ambiguous, state which assumption affects the verdict.
 
 ## Resolve and report
 
