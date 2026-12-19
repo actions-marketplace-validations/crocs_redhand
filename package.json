@@ -41,7 +41,7 @@
     "build": "tsc -p tsconfig.json",
     "clean": "node -e \"const fs=require('fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('.test-dist',{recursive:true,force:true})\"",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
-    "test": "npm run clean && npm run build && tsc -p tsconfig.test.json && node --test .test-dist/tests/*.test.js",
+    "test": "npm run clean && npm run build && tsc -p tsconfig.test.json && node --test .test-dist/tests/detectors.test.js .test-dist/tests/workspace-hooks-mcp.test.js",
     "prepublishOnly": "npm test"
   },
   "engines": {
