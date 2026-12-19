@@ -3,8 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 function location(root, session) {
+    // Git can expand Windows 8.3 aliases in TEMP (e.g. RUNNER~1) and change
+    // the drive letter case. Both spellings must address the same history.
+    const real = fs.realpathSync.native(root);
+    const canonical = process.platform === "win32" ? real.toLowerCase() : real;
     const key = crypto.createHash("sha256")
-        .update(JSON.stringify([fs.realpathSync(root), session ?? null])).digest("hex").slice(0, 24);
+        .update(JSON.stringify([canonical, session ?? null])).digest("hex").slice(0, 24);
     return path.join(os.tmpdir(), "redhand-reports", `${key}.json`);
 }
 export function clearReport(root, session) {
