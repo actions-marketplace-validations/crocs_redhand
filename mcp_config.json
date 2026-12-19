@@ -2,7 +2,7 @@
   "mcpServers": {
     "redhand": {
       "command": "npx",
-      "args": ["-y", "github:crocs/redhand", "mcp"]
+      "args": ["-y", "redhand", "mcp"]
     }
   }
 }

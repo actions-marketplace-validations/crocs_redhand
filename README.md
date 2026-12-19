@@ -3,6 +3,8 @@
 </p>
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/redhand"><img src="https://img.shields.io/npm/v/redhand.svg?color=ef4444" alt="npm version" /></a>
+  <a href="https://www.npmjs.com/package/redhand"><img src="https://img.shields.io/npm/dm/redhand.svg" alt="npm downloads" /></a>
   <a href="https://github.com/crocs/redhand/actions/workflows/ci.yml"><img src="https://github.com/crocs/redhand/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg" alt="Node >= 20" />
@@ -37,26 +39,26 @@ Run immediately on any project with a single command (no install required):
 
 ```bash
 # Audit pending changes (auto: Git diff -> non-Git snapshots -> full scan)
-npx github:crocs/redhand check
+npx redhand check
 
 # Full scan of any folder (no Git required)
-npx github:crocs/redhand scan ./my-app
+npx redhand scan ./my-app
 
 # Inspect exported symbols and every dependent file (TS/JS & Python)
-npx github:crocs/redhand blast src/auth.ts
+npx redhand blast src/auth.ts
 ```
 
 ### Install into your coding agents in one command
 
 ```bash
 # Install hooks, SKILL.md, rules, and MCP server into all supported agents + Git pre-commit
-npx github:crocs/redhand install --target all --scope project
+npx redhand install --target all --scope project
 
 # Or install machine-wide for a specific agent
-npx github:crocs/redhand install --target claude --scope global
-npx github:crocs/redhand install --target antigravity --scope global
-npx github:crocs/redhand install --target codex --scope global
-npx github:crocs/redhand install --target cursor --scope project
+npx redhand install --target claude --scope global
+npx redhand install --target antigravity --scope global
+npx redhand install --target codex --scope global
+npx redhand install --target cursor --scope project
 ```
 
 <details>

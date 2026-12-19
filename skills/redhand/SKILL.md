@@ -9,18 +9,18 @@ Run deterministic integrity checks on code changes instead of relying on guesswo
 
 ## 1. Before refactoring an exported symbol or file
 
-Run `redhand_blast_radius` (MCP) or `npx -y github:crocs/redhand blast <file>` before renaming, deleting, or adding required parameters to an exported function, class, or type.
+Run `redhand_blast_radius` (MCP) or `npx -y redhand blast <file>` before renaming, deleting, or adding required parameters to an exported function, class, or type.
 
 - Inspect every dependent file returned in the report.
 - Update all affected callers in the same task rather than leaving broken imports or mismatched call arities behind.
 
 ## 2. In folders without Git
 
-If the workspace is not a Git repository and hooks are not active, call `redhand_snapshot` (or `npx -y github:crocs/redhand snapshot`) once before editing files so Redhand can diff your exact changes against the baseline.
+If the workspace is not a Git repository and hooks are not active, call `redhand_snapshot` (or `npx -y redhand snapshot`) once before editing files so Redhand can diff your exact changes against the baseline.
 
 ## 3. Before finishing any coding task
 
-Run `redhand_check` (MCP) or `npx -y github:crocs/redhand check` before reporting completion:
+Run `redhand_check` (MCP) or `npx -y redhand check` before reporting completion:
 
 - **Never weaken or delete existing assertions** or add `.skip`, `.only`, `xfail`, or `#[ignore]` to make a failing suite turn green.
 - **Never silence the compiler or linter** with `@ts-ignore`, `@ts-nocheck`, `as any`, bare `# type: ignore`, or `#[allow(warnings)]`.

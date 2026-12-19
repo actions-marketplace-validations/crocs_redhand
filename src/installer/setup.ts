@@ -39,7 +39,7 @@ function getCliCommand(): { command: string; argsPrefix: string[]; shellCmd: str
     const posixCli = distCli.replace(/\\/g, "/");
     return { command: "node", argsPrefix: [distCli], shellCmd: `node "${posixCli}"` };
   }
-  return { command: "npx", argsPrefix: ["-y", "github:crocs/redhand"], shellCmd: "npx -y github:crocs/redhand" };
+  return { command: "npx", argsPrefix: ["-y", "redhand"], shellCmd: "npx -y redhand" };
 }
 
 function readJsonSafe(filePath: string): Record<string, unknown> {
@@ -188,7 +188,7 @@ function installCodex(cwd: string, scope: InstallScope): InstallAction {
     target: "codex",
     status: "installed",
     path: skillDest,
-    note: "Add [mcp_servers.redhand] with command='npx' and args=['-y','github:crocs/redhand','mcp'] to ~/.codex/config.toml to enable MCP tools.",
+    note: "Add [mcp_servers.redhand] with command='npx' and args=['-y','redhand','mcp'] to ~/.codex/config.toml to enable MCP tools.",
   };
 }
 
