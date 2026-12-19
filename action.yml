@@ -1,6 +1,6 @@
 name: "Redhand Integrity Check"
-description: "Catch test tampering, @ts-ignore/as any muzzling, unfinished stubs, broken callers, and hallucinated packages in pull requests."
-author: "redhand"
+description: "Catch test tampering, @ts-ignore muzzling, hollow stubs, broken callers, and phantom packages in PRs."
+author: "crocs"
 branding:
   icon: "shield"
   color: "red"
