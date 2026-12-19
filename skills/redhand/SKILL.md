@@ -1,35 +1,48 @@
 ---
 name: redhand
-description: Review a code diff for weakened tests, suppressed checks, stubs and broken callers with Redhand. Use before changing exported APIs, when auditing an agent’s edits, or before handing off code changes. Skip read-only Q&A and prose-only edits unless an audit is requested.
+description: Review changes for weakened tests, hidden failures, unfinished implementations and broken callers. Use for diff or PR audits, before changing shared APIs, and before handing off code or verification changes. Skip routine Q&A and prose-only edits unless asked to audit.
 ---
 
 # Redhand
 
-Keep the user's acceptance criteria intact. Use the available Redhand MCP tools or the project's local `redhand` executable. If the project uses npx, the equivalent commands below run from the workspace root. Follow the project's package and network policy.
+Identify the behavior the user expects and a concrete failure the change should prevent. **Would that failure still be caught?** Use the answer to judge the diff. For a review, report findings without editing. For an implementation, fix introduced issues within scope.
 
-## Choose the comparison before editing
+## Before editing
 
-- **Git** — Check `git status --short` and inspect existing diffs in files you will touch. Keep track of the starting commit if this task includes commits. Preserve unrelated work, including uncommitted edits in the same file.
-- **Without Git** — If no hook is recording the edits, capture a baseline once with `redhand_snapshot` or `npx redhand snapshot --session TASK_ID`. Reuse that same `sessionId` when checking. Never refresh the baseline to clear a finding.
-- **Exported API changes** — Run `redhand_blast_radius` or `npx redhand blast path/to/file.ts` first. Check the listed consumers, aliases and re-exports. Also inspect dynamic usages the static graph may miss.
+- Read applicable project instructions. Identify the affected package and its normal checks from nearby tests, manifests or CI. Respect user limits on execution, network access and deployment.
+- Use Redhand MCP with an explicit `cwd` or a trusted local `redhand` CLI. Use `npx redhand` only when allowed by the project and network policy. If unavailable, continue with the manual review below. Avoid installing hooks, changing configuration or sending private dependency names to public registries.
+- **Git.** Inspect `git status --short` and existing staged and unstaged hunks in files you will touch. Preserve unrelated work even within the same file. Record the starting commit if the task includes commits.
+- **No Git.** Reuse an active hook baseline. Otherwise, if appropriate, capture a local snapshot once with `redhand snapshot --session ID` or `redhand_snapshot` using a fresh `sessionId`. Scope it to the needed folder because it stores file contents. If no tool is available, inspect the originals before editing. Never take a post-edit snapshot as evidence of earlier state.
+- **Shared APIs.** For JS, TS or Python, use `redhand blast path/to/file` or `redhand_blast_radius` from the repository root. Check re-exports and consumers across packages. For other languages, dynamic calls, schemas and events, follow native references or search producers and consumers. Check arguments, return values and error handling.
 
-## Review the actual change
+## Select the comparison
 
-Use `redhand_check` or `npx redhand check` for pending changes. Select a narrower comparison when available.
+Choose the row matching the request. Compare separate repositories or submodules independently.
 
-| Scope | How to check |
-| --- | --- |
-| Existing hook session with a known ID | `redhand_check` with `sessionId`, or `npx redhand check --session ID` |
-| Work already committed | `npx redhand check --base START_COMMIT` or MCP `baseRef` |
-| Staged content | `npx redhand check --staged` |
-| Named folder snapshot | `npx redhand check --mode snapshot --session TASK_ID` |
-| Explicit full audit | `redhand_scan` or `npx redhand scan` |
+| Scope | CLI | MCP or manual equivalent |
+| --- | --- | --- |
+| Active hook baseline with a known ID | `redhand check --session ID` | `redhand_check` with `sessionId` |
+| Pending Git work including untracked files | `redhand check --mode git` | `redhand_check` in Git mode |
+| Staged content only | `redhand check --staged` | `git diff --cached` |
+| Since a known starting commit | `redhand check --base SHA` | `redhand_check` with `baseRef` |
+| Named folder snapshot | `redhand check --mode snapshot --session ID` | `redhand_check` with `mode` set to `snapshot` and the same `sessionId` |
+| Requested full inventory | `redhand scan` | `redhand_scan` |
 
-A default Git check includes other pending edits. A full scan treats eligible lines as new and cannot compare previous expectations. If no baseline exists, state that limitation. A zero-file result after edits warrants checking the directory, base, ignored paths and session ID.
+- For PRs use the requested endpoints. Inspect `git diff BASE...HEAD` for changes introduced on the branch. Redhand's `--base` includes local tracked edits and excludes untracked files. Separate these from the PR. For partially staged files verify the index, since a fix on disk might be unstaged.
+- Passing a file to `check` selects a full-file scan. A scan cannot establish what was removed or weakened. If a check errors, reports `NO FILES` unexpectedly or misses a path, inspect the root, ref, session, ignores and file-size limit. Review uncovered changes manually. Never reset a baseline to clear a finding.
 
-## Act on evidence
+## Review behavior, even after a clean check
 
-1. Match each finding to a real change in scope. For a weakened assertion, recover the original expectation and fix the behavior. When the user explicitly changed the contract, update the affected test to assert the new behavior with equal precision.
-2. Address introduced root causes. Keep type checks, verification scripts and hooks enabled. Leave waivers to the developer. Never edit unrelated work to clear the report.
-3. Recheck after a relevant fix. If the same finding remains and there is no new evidence, stop retrying. For a false positive, pre-existing issue or ambiguous contract, explain the rule, location and evidence. Ask only if a decision is needed.
-4. Summarize what was checked, pending findings and any skipped validation. Distinguish Redhand's static findings from actual build and test results. Respect user limits on running tests.
+Apply only relevant checks. Rule coverage varies across JS, TS, Python, Go and Rust. For other stacks rely on the actual diff and native project tools. A file counted by Redhand may have no applicable language rules.
+
+- **Tests.** Compare the old and new assertions on the same input. For example, `assert.ok(status)` accepts HTTP 200 where `assert.equal(status, 401)` required rejection. Follow renamed tests, fixtures and mocks to verify the same behavior is exercised. For an explicitly changed requirement, keep an equally precise assertion for the new behavior.
+- **Implementation.** Trace an input to an observable result. Check a boundary or error path for swallowed failures, answers tailored to fixtures, fake success or production stubs. Distinguish deliberate test doubles from replacements for real code.
+- **Verification.** Inspect edits to scripts, CI filters, compiler settings, suppressions and Redhand configuration. Check that failures still propagate. Keep hooks enabled and leave waivers to the developer.
+
+## Resolve and report
+
+Confirm each finding against the original behavior. Separate introduced regressions from intentional changes and pre-existing issues. Give the file, line and concrete consequence. Redact sensitive values.
+
+After a relevant fix, repeat the comparison. Choose the smallest permitted project check that exercises the failure. If the same finding persists without new evidence, explain the blocker or false positive and continue independent work. Ask only when a decision is needed.
+
+Summarize scope, material findings or fixes and coverage gaps. Distinguish manual review, static analysis and tests actually run. Clear only temporary snapshots you created when no longer needed.
