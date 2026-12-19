@@ -9,7 +9,7 @@ import { formatMarkdown, formatSarif, formatTerminal } from "./format.js";
 import { runHookFromStdin } from "./hooks/handler.js";
 import { runInstall } from "./installer/setup.js";
 import { startMcpServer } from "./mcp/server.js";
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 const HELP = `redhand v${VERSION} — catch AI coding agents cutting corners before they claim "Done"
 
 Usage:

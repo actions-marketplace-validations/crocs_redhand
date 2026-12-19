@@ -417,6 +417,151 @@ describe("detectBlastRadius", () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("follows monorepo workspace packages (@scope/pkg), barrel re-exports (export * / export { a as b }), and tsconfig paths (@/*)", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "redhand-monorepo-"));
+    try {
+      fs.mkdirSync(path.join(tmp, "packages/shared/src"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "services/billing/src/utils"), { recursive: true });
+
+      // Root JSONC tsconfig with comments, URL inside string, and trailing commas.
+      fs.writeFileSync(
+        path.join(tmp, "tsconfig.base.json"),
+        [
+          "{",
+          '  // Shared monorepo config — see "https://example.com/docs"',
+          '  "compilerOptions": {',
+          '    "strict": true,',
+          "  },",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      // Workspace package pointing main/exports at dist/ while TS source lives in src/
+      fs.writeFileSync(
+        path.join(tmp, "packages/shared/package.json"),
+        JSON.stringify(
+          {
+            name: "@acme/shared",
+            main: "./dist/index.js",
+            exports: {
+              ".": {
+                types: "./dist/index.d.ts",
+                import: "./dist/index.js",
+              },
+            },
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+
+      const currencyBefore = "export function formatCents(cents: number): string { return String(cents); }\n";
+      const currencyAfter = "export function formatMoney(cents: number): string { return String(cents); }\n";
+
+      const feesBefore = "export function calcFee(amount: number): number { return amount * 0.03; }\n";
+      const feesAfter =
+        "export function calcFee(amount: number, region: string): number { return region ? amount * 0.03 : 0; }\n";
+
+      const sharedBarrel = [
+        'export * from "./currency.js";',
+        'export { calcFee as computeFee } from "./fees.js";',
+      ].join("\n");
+
+      fs.writeFileSync(path.join(tmp, "packages/shared/src/currency.ts"), currencyAfter, "utf8");
+      fs.writeFileSync(path.join(tmp, "packages/shared/src/fees.ts"), feesAfter, "utf8");
+      fs.writeFileSync(path.join(tmp, "packages/shared/src/index.ts"), sharedBarrel, "utf8");
+
+      // Sibling service with tsconfig paths (@/* -> ./src/*) extending tsconfig.base.json
+      fs.writeFileSync(
+        path.join(tmp, "services/billing/tsconfig.json"),
+        [
+          "{",
+          '  "extends": "../../tsconfig.base.json",',
+          '  "compilerOptions": {',
+          '    "baseUrl": ".",',
+          '    "paths": {',
+          '      "@/*": ["./src/*"],',
+          "    },",
+          "  },",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const taxBefore = "export const defaultTaxRate = 0.2;\n";
+      const taxAfter = "export const vatRate = 0.2;\n";
+      fs.writeFileSync(path.join(tmp, "services/billing/src/utils/tax.ts"), taxAfter, "utf8");
+
+      const chargeBefore = [
+        'import { z } from "zod";',
+        'import { formatCents, computeFee } from "@acme/shared";',
+        'import { defaultTaxRate } from "@/utils/tax";',
+        "export function chargeCustomer(cents: number) {",
+        "  const fee = computeFee(cents);",
+        "  return { label: formatCents(cents), fee, tax: defaultTaxRate, schema: z };",
+        "}",
+      ].join("\n");
+
+      const chargeAfter = [
+        chargeBefore,
+        'import { ghost } from "@/utils/missing";',
+        "export const g = ghost;",
+      ].join("\n");
+
+      fs.writeFileSync(path.join(tmp, "services/billing/src/charge.ts"), chargeAfter, "utf8");
+
+      const currencyChange = makeChange("packages/shared/src/currency.ts", currencyAfter, currencyBefore);
+      currencyChange.absPath = path.join(tmp, "packages/shared/src/currency.ts");
+
+      const feesChange = makeChange("packages/shared/src/fees.ts", feesAfter, feesBefore);
+      feesChange.absPath = path.join(tmp, "packages/shared/src/fees.ts");
+
+      const taxChange = makeChange("services/billing/src/utils/tax.ts", taxAfter, taxBefore);
+      taxChange.absPath = path.join(tmp, "services/billing/src/utils/tax.ts");
+
+      const chargeChange = makeChange("services/billing/src/charge.ts", chargeAfter, chargeBefore);
+      chargeChange.absPath = path.join(tmp, "services/billing/src/charge.ts");
+
+      const findings = detectBlastRadius(
+        tmp,
+        [currencyChange, feesChange, taxChange, chargeChange],
+        DEFAULT_CONFIG,
+      );
+
+      const chargeFindings = findings.filter((f) => f.file === "services/billing/src/charge.ts");
+      // 1) formatCents broken via @acme/shared -> export * barrel
+      assert.ok(
+        chargeFindings.some((f) => f.rule === "broken-caller-import" && f.message.includes("formatCents")),
+      );
+      // 2) computeFee arity broken via @acme/shared -> export { calcFee as computeFee } barrel
+      assert.ok(
+        chargeFindings.some((f) => f.rule === "broken-caller-arity" && f.message.includes("computeFee")),
+      );
+      // 3) defaultTaxRate broken via @/utils/tax tsconfig path alias
+      assert.ok(
+        chargeFindings.some((f) => f.rule === "broken-caller-import" && f.message.includes("defaultTaxRate")),
+      );
+      // 4) @/utils/missing caught as broken-local-import, while third-party "zod" is untouched!
+      const brokenLocals = chargeFindings.filter((f) => f.rule === "broken-local-import");
+      assert.equal(brokenLocals.length, 1);
+      assert.match(brokenLocals[0]?.message ?? "", /@\/utils\/missing/);
+
+      // 5) analyzeBlastRadius on deep leaf file surfaces sibling service dependent across barrel & package!
+      const leafReport = analyzeBlastRadius(tmp, "packages/shared/src/currency.ts", DEFAULT_CONFIG);
+      assert.ok(leafReport.dependents.some((d) => d.file === "services/billing/src/charge.ts"));
+
+      // 6) analyzeBlastRadius on barrel file expands re-exported symbols!
+      const barrelReport = analyzeBlastRadius(tmp, "packages/shared/src/index.ts", DEFAULT_CONFIG);
+      const barrelExportNames = new Set(barrelReport.exports.map((e) => e.name));
+      assert.ok(barrelExportNames.has("formatMoney"));
+      assert.ok(barrelExportNames.has("computeFee"));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("detectPhantomPackages & detectSecretSafety", () => {

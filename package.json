@@ -1,6 +1,6 @@
 {
   "name": "redhand",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Catch AI coding agents tampering with tests, muting types, leaving stubs, or breaking callers before they claim 'Done!'",
   "license": "MIT",
   "repository": {

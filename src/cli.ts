@@ -11,7 +11,7 @@ import { type InstallScope, type InstallTarget, runInstall } from "./installer/s
 import { startMcpServer } from "./mcp/server.js";
 import type { CheckMode } from "./types.js";
 
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 
 const HELP = `redhand v${VERSION} — catch AI coding agents cutting corners before they claim "Done"
 

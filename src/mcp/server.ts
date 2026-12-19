@@ -107,7 +107,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
       result: {
         protocolVersion: requestedVersion,
         capabilities: { tools: {} },
-        serverInfo: { name: "redhand", version: "1.1.0" },
+        serverInfo: { name: "redhand", version: "1.2.0" },
       },
     };
   }

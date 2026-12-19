@@ -83,7 +83,7 @@ export async function handleMcpRequest(req) {
             result: {
                 protocolVersion: requestedVersion,
                 capabilities: { tools: {} },
-                serverInfo: { name: "redhand", version: "1.1.0" },
+                serverInfo: { name: "redhand", version: "1.2.0" },
             },
         };
     }
