@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../config.js";
 import { runCheck } from "../engine/runner.js";
-import { captureGitSessionBaseline, clearSnapshots, detectGitRoot, hasSnapshots, markGitSessionMutated, readGitSessionBaseline, recordFileSnapshot, } from "../engine/workspace.js";
+import { captureFolderBaseline, captureGitSessionBaseline, clearSnapshots, detectGitRoot, hasSnapshots, markGitSessionMutated, readGitSessionBaseline, recordFileSnapshot, } from "../engine/workspace.js";
 import { formatAgentFeedback } from "../format.js";
 const MUTATING_TOOLS = new Set([
     "edit_file",
@@ -16,35 +16,81 @@ const MUTATING_TOOLS = new Set([
     "write",
     "multiedit",
     "notebookedit",
+    "apply_patch",
 ]);
-const SHELL_TOOLS = new Set(["run_command", "bash", "shell", "terminal", "exec"]);
+const SHELL_TOOLS = new Set([
+    "run_command",
+    "bash",
+    "shell",
+    "terminal",
+    "exec",
+    "exec_command",
+    "local_shell",
+    "container.exec",
+]);
 const BYPASS_CMD_RE = /\bgit\s+[^\n]*--no-verify\b|\bHUSKY\s*=\s*0\b/;
+const APPLY_PATCH_FILE_RE = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/gm;
 function detectPlatform(payload, hint) {
-    if (hint === "antigravity" || hint === "claude")
+    if (hint !== "auto")
         return hint;
+    const ev = typeof payload.hook_event_name === "string" ? payload.hook_event_name : "";
+    if ("cursor_version" in payload ||
+        "workspace_roots" in payload ||
+        ev === "beforeShellExecution" ||
+        ev === "afterFileEdit" ||
+        ev === "beforeFileEdit" ||
+        ev === "sessionStart" ||
+        ev === "stop") {
+        return "cursor";
+    }
     if ("hookEventName" in payload || "toolCall" in payload || "workspacePaths" in payload) {
         return "antigravity";
+    }
+    if ("turn_id" in payload || "last_assistant_message" in payload) {
+        return "codex";
     }
     return "claude";
 }
 function extractCommandString(args) {
     if (!args)
         return "";
+    if (typeof args === "string")
+        return args;
     for (const key of ["CommandLine", "command", "cmd", "script"]) {
         const val = args[key];
         if (typeof val === "string")
             return val;
+        if (Array.isArray(val))
+            return val.filter((x) => typeof x === "string").join(" ");
     }
     return "";
+}
+function extractPatchTargets(raw) {
+    const paths = [];
+    for (const match of raw.matchAll(APPLY_PATCH_FILE_RE)) {
+        const p = match[1]?.trim();
+        if (p)
+            paths.push(p);
+    }
+    return paths;
 }
 function extractTargetPaths(args) {
     if (!args)
         return [];
+    if (typeof args === "string") {
+        return extractPatchTargets(args);
+    }
     const paths = [];
     for (const key of ["Path", "TargetFile", "path", "file_path", "filePath", "notebook_path"]) {
         const val = args[key];
         if (typeof val === "string" && val.trim()) {
             paths.push(val);
+        }
+    }
+    for (const key of ["patch", "input", "diff", "cmd", "command"]) {
+        const val = args[key];
+        if (typeof val === "string" && val.includes("*** ")) {
+            paths.push(...extractPatchTargets(val));
         }
     }
     return paths;
@@ -150,6 +196,7 @@ async function handleAntigravity(payload) {
             mode: gitRoot ? "git" : "snapshot",
             sessionId,
             gitSessionScoped: Boolean(gitRoot),
+            agentMode: true,
         });
         if (result.filesChecked === 0 || result.passed) {
             writeBlockCount(cwd, sessionId, 0);
@@ -172,7 +219,7 @@ async function handleAntigravity(payload) {
     }
     return { exitCode: 0, stdout: "{}" };
 }
-async function handleClaude(payload) {
+async function handleClaudeOrCodex(payload) {
     const cwd = payload.cwd || process.cwd();
     const sessionId = payload.session_id || "default";
     const event = payload.hook_event_name || "";
@@ -209,7 +256,8 @@ async function handleClaude(payload) {
     }
     if (event === "Stop") {
         const blocksSoFar = readBlockCount(cwd, sessionId);
-        if (payload.stop_hook_active && blocksSoFar >= config.maxStopBlocks) {
+        if ((payload.stop_hook_active && blocksSoFar >= config.maxStopBlocks) ||
+            blocksSoFar >= config.maxStopBlocks) {
             writeBlockCount(cwd, sessionId, 0);
             return { exitCode: 0 };
         }
@@ -228,6 +276,7 @@ async function handleClaude(payload) {
             mode: gitRoot ? "git" : "snapshot",
             sessionId,
             gitSessionScoped: Boolean(gitRoot),
+            agentMode: true,
         });
         if (result.filesChecked === 0 || result.passed) {
             writeBlockCount(cwd, sessionId, 0);
@@ -247,23 +296,130 @@ async function handleClaude(payload) {
     }
     return { exitCode: 0 };
 }
+async function handleCursor(payload) {
+    const cwd = payload.cwd || payload.workspace_roots?.[0] || process.cwd();
+    const sessionId = payload.conversation_id || "default";
+    const event = (payload.hook_event_name || "").toLowerCase();
+    const config = loadConfig(cwd);
+    if (event === "sessionstart") {
+        const gitRoot = detectGitRoot(cwd);
+        if (gitRoot) {
+            captureGitSessionBaseline(gitRoot, loadConfig(gitRoot), sessionId, false);
+        }
+        else {
+            captureFolderBaseline(cwd, config, sessionId);
+        }
+        return { exitCode: 0, stdout: "{}" };
+    }
+    if (event === "beforeshellexecution") {
+        const cmd = typeof payload.command === "string"
+            ? payload.command
+            : extractCommandString(payload);
+        if (BYPASS_CMD_RE.test(cmd)) {
+            const msg = "Redhand blocked git hook bypass (--no-verify / HUSKY=0). Fix the failing check instead.";
+            return {
+                exitCode: 0,
+                stdout: JSON.stringify({
+                    permission: "deny",
+                    user_message: msg,
+                    agent_message: msg,
+                }),
+            };
+        }
+        const gitRoot = detectGitRoot(cwd);
+        if (gitRoot) {
+            markGitSessionMutated(gitRoot, loadConfig(gitRoot), sessionId);
+        }
+        else if (!hasSnapshots(cwd, sessionId)) {
+            captureFolderBaseline(cwd, config, sessionId);
+        }
+        return { exitCode: 0, stdout: JSON.stringify({ permission: "allow" }) };
+    }
+    if (event === "beforefileedit" || event === "afterfileedit") {
+        const gitRoot = detectGitRoot(cwd);
+        if (gitRoot) {
+            markGitSessionMutated(gitRoot, loadConfig(gitRoot), sessionId);
+        }
+        else if (event === "beforefileedit" && payload.file_path) {
+            recordFileSnapshot(cwd, payload.file_path, config, sessionId);
+        }
+        return { exitCode: 0, stdout: "{}" };
+    }
+    if (event === "stop") {
+        if (payload.status && payload.status !== "completed") {
+            return { exitCode: 0, stdout: "{}" };
+        }
+        const blocksSoFar = readBlockCount(cwd, sessionId);
+        if ((typeof payload.loop_count === "number" && payload.loop_count >= config.maxStopBlocks) ||
+            blocksSoFar >= config.maxStopBlocks) {
+            writeBlockCount(cwd, sessionId, 0);
+            return { exitCode: 0, stdout: "{}" };
+        }
+        const gitRoot = detectGitRoot(cwd);
+        if (gitRoot) {
+            const baseline = readGitSessionBaseline(gitRoot, sessionId);
+            if (baseline && !baseline.mutated) {
+                return { exitCode: 0, stdout: "{}" };
+            }
+        }
+        else if (!hasSnapshots(cwd, sessionId)) {
+            return { exitCode: 0, stdout: "{}" };
+        }
+        const result = await runCheck({
+            cwd,
+            mode: gitRoot ? "git" : "snapshot",
+            sessionId,
+            gitSessionScoped: Boolean(gitRoot),
+            agentMode: true,
+        });
+        if (result.filesChecked === 0 || result.passed) {
+            writeBlockCount(cwd, sessionId, 0);
+            if (gitRoot) {
+                captureGitSessionBaseline(gitRoot, loadConfig(gitRoot), sessionId, false);
+            }
+            else if (result.filesChecked > 0) {
+                captureFolderBaseline(cwd, config, sessionId);
+            }
+            return { exitCode: 0, stdout: "{}" };
+        }
+        writeBlockCount(cwd, sessionId, blocksSoFar + 1);
+        return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+                followup_message: formatAgentFeedback(result),
+            }),
+        };
+    }
+    return { exitCode: 0, stdout: "{}" };
+}
 export async function processHookInput(rawStdin, platformHint = "auto") {
     const trimmed = rawStdin.trim();
     if (!trimmed) {
-        return { exitCode: 0, stdout: platformHint === "antigravity" ? '{"decision":"allow"}' : undefined };
+        if (platformHint === "antigravity")
+            return { exitCode: 0, stdout: '{"decision":"allow"}' };
+        if (platformHint === "cursor")
+            return { exitCode: 0, stdout: "{}" };
+        return { exitCode: 0 };
     }
     let parsed;
     try {
         parsed = JSON.parse(trimmed);
     }
     catch {
-        return { exitCode: 0, stdout: platformHint === "antigravity" ? '{"decision":"allow"}' : undefined };
+        if (platformHint === "antigravity")
+            return { exitCode: 0, stdout: '{"decision":"allow"}' };
+        if (platformHint === "cursor")
+            return { exitCode: 0, stdout: "{}" };
+        return { exitCode: 0 };
     }
     const platform = detectPlatform(parsed, platformHint);
     if (platform === "antigravity") {
         return handleAntigravity(parsed);
     }
-    return handleClaude(parsed);
+    if (platform === "cursor") {
+        return handleCursor(parsed);
+    }
+    return handleClaudeOrCodex(parsed);
 }
 export async function runHookFromStdin(platformHint = "auto") {
     const chunks = [];

@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "npx -y redhand hook --platform cursor",
+        "timeout": 10
+      }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "npx -y redhand hook --platform cursor",
+        "timeout": 10,
+        "failClosed": true
+      }
+    ],
+    "afterFileEdit": [
+      {
+        "command": "npx -y redhand hook --platform cursor",
+        "timeout": 10
+      }
+    ],
+    "stop": [
+      {
+        "command": "npx -y redhand hook --platform cursor",
+        "timeout": 30,
+        "loop_limit": 3
+      }
+    ]
+  }
+}

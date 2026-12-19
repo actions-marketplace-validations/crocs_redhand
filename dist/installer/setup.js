@@ -138,20 +138,52 @@ function installClaude(cwd, scope) {
 }
 function installCodex(cwd, scope) {
     const pkgRoot = getPackageRoot();
+    const cli = getCliCommand();
     const codexRoot = scope === "global" ? path.join(os.homedir(), ".codex") : path.join(cwd, ".codex");
     const skillDest = path.join(codexRoot, "skills", "redhand", "SKILL.md");
     copyIfExists(path.join(pkgRoot, "skills", "redhand", "SKILL.md"), skillDest);
+    const hooksPath = path.join(codexRoot, "hooks.json");
+    const existing = readJsonSafe(hooksPath);
+    const hooks = (existing.hooks && typeof existing.hooks === "object"
+        ? existing.hooks
+        : {});
+    const hookCmd = `${cli.shellCmd} hook --platform codex`;
+    const startList = Array.isArray(hooks.SessionStart) ? hooks.SessionStart : [];
+    if (!JSON.stringify(startList).includes("redhand")) {
+        startList.push({
+            hooks: [{ type: "command", command: hookCmd }],
+        });
+    }
+    hooks.SessionStart = startList;
+    const preList = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : [];
+    if (!JSON.stringify(preList).includes("redhand")) {
+        preList.push({
+            matcher: "Bash|apply_patch|Edit|Write",
+            hooks: [{ type: "command", command: hookCmd }],
+        });
+    }
+    hooks.PreToolUse = preList;
+    const stopList = Array.isArray(hooks.Stop) ? hooks.Stop : [];
+    if (!JSON.stringify(stopList).includes("redhand")) {
+        stopList.push({
+            hooks: [{ type: "command", command: hookCmd }],
+        });
+    }
+    hooks.Stop = stopList;
+    existing.hooks = hooks;
+    writeJson(hooksPath, existing);
     return {
         target: "codex",
         status: "installed",
-        path: skillDest,
-        note: "Add [mcp_servers.redhand] with command='npx' and args=['-y','redhand','mcp'] to ~/.codex/config.toml to enable MCP tools.",
+        path: hooksPath,
+        note: `Skill installed to ${skillDest}. Run '/hooks' in Codex CLI once to trust project hooks.`,
     };
 }
 function installCursor(cwd, scope) {
     const pkgRoot = getPackageRoot();
     const cli = getCliCommand();
     const cursorRoot = scope === "global" ? path.join(os.homedir(), ".cursor") : path.join(cwd, ".cursor");
+    copyIfExists(path.join(pkgRoot, "skills", "redhand", "SKILL.md"), path.join(cursorRoot, "skills", "redhand", "SKILL.md"));
     const rulesSrc = path.join(pkgRoot, "rules", "AGENTS.md");
     const ruleDest = path.join(cursorRoot, "rules", "redhand.mdc");
     if (fs.existsSync(rulesSrc)) {
@@ -167,6 +199,39 @@ function installCursor(cwd, scope) {
         fs.mkdirSync(path.dirname(ruleDest), { recursive: true });
         fs.writeFileSync(ruleDest, mdc, "utf8");
     }
+    const hooksPath = path.join(cursorRoot, "hooks.json");
+    const hooksFile = readJsonSafe(hooksPath);
+    if (typeof hooksFile.version !== "number") {
+        hooksFile.version = 1;
+    }
+    const cursorHooks = (hooksFile.hooks && typeof hooksFile.hooks === "object"
+        ? hooksFile.hooks
+        : {});
+    const cursorCmd = `${cli.shellCmd} hook --platform cursor`;
+    const sessionStartList = Array.isArray(cursorHooks.sessionStart) ? cursorHooks.sessionStart : [];
+    if (!JSON.stringify(sessionStartList).includes("redhand")) {
+        sessionStartList.push({ command: cursorCmd, timeout: 10 });
+    }
+    cursorHooks.sessionStart = sessionStartList;
+    const beforeShellList = Array.isArray(cursorHooks.beforeShellExecution)
+        ? cursorHooks.beforeShellExecution
+        : [];
+    if (!JSON.stringify(beforeShellList).includes("redhand")) {
+        beforeShellList.push({ command: cursorCmd, timeout: 10, failClosed: true });
+    }
+    cursorHooks.beforeShellExecution = beforeShellList;
+    const afterEditList = Array.isArray(cursorHooks.afterFileEdit) ? cursorHooks.afterFileEdit : [];
+    if (!JSON.stringify(afterEditList).includes("redhand")) {
+        afterEditList.push({ command: cursorCmd, timeout: 10 });
+    }
+    cursorHooks.afterFileEdit = afterEditList;
+    const stopList = Array.isArray(cursorHooks.stop) ? cursorHooks.stop : [];
+    if (!JSON.stringify(stopList).includes("redhand")) {
+        stopList.push({ command: cursorCmd, timeout: 30, loop_limit: 3 });
+    }
+    cursorHooks.stop = stopList;
+    hooksFile.hooks = cursorHooks;
+    writeJson(hooksPath, hooksFile);
     const mcpPath = path.join(cursorRoot, "mcp.json");
     const mcp = readJsonSafe(mcpPath);
     const servers = (mcp.mcpServers && typeof mcp.mcpServers === "object"
@@ -178,7 +243,12 @@ function installCursor(cwd, scope) {
     };
     mcp.mcpServers = servers;
     writeJson(mcpPath, mcp);
-    return { target: "cursor", status: "installed", path: cursorRoot };
+    return {
+        target: "cursor",
+        status: "installed",
+        path: cursorRoot,
+        note: "Configured .cursor/hooks.json, .cursor/skills/redhand/SKILL.md, .cursor/rules/redhand.mdc, and .cursor/mcp.json.",
+    };
 }
 function installGitHook(cwd) {
     const gitDir = path.join(cwd, ".git");

@@ -7,6 +7,7 @@ export { detectSecretSafety } from "./engine/detectors/secretSafety.js";
 export { detectTestTampering } from "./engine/detectors/testTampering.js";
 export { detectTypeMuzzling } from "./engine/detectors/typeMuzzling.js";
 export { runCheck } from "./engine/runner.js";
+export { applyWaivers, parseWaiverDirective } from "./engine/waivers.js";
 export {
   captureFolderBaseline,
   clearSnapshots,

@@ -9,7 +9,7 @@ import { formatMarkdown, formatSarif, formatTerminal } from "./format.js";
 import { runHookFromStdin } from "./hooks/handler.js";
 import { runInstall } from "./installer/setup.js";
 import { startMcpServer } from "./mcp/server.js";
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const HELP = `redhand v${VERSION} — catch AI coding agents cutting corners before they claim "Done"
 
 Usage:
@@ -55,7 +55,7 @@ const BOOL_FLAGS = new Set([
 ]);
 const VALID_MODES = new Set(["auto", "git", "snapshot", "scan"]);
 const VALID_FORMATS = new Set(["terminal", "json", "sarif", "md", "markdown"]);
-const VALID_PLATFORMS = new Set(["auto", "antigravity", "claude"]);
+const VALID_PLATFORMS = new Set(["auto", "antigravity", "claude", "codex", "cursor"]);
 const VALID_TARGETS = new Set(["all", "antigravity", "claude", "codex", "cursor", "git"]);
 const VALID_SCOPES = new Set(["project", "global"]);
 function failCli(message) {

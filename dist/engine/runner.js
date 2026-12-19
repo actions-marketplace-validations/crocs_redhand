@@ -5,6 +5,7 @@ import { detectPhantomPackages } from "./detectors/phantomPackages.js";
 import { detectSecretSafety } from "./detectors/secretSafety.js";
 import { detectTestTampering } from "./detectors/testTampering.js";
 import { detectTypeMuzzling } from "./detectors/typeMuzzling.js";
+import { applyWaivers } from "./waivers.js";
 import { resolveWorkspaceChanges } from "./workspace.js";
 function computeScore(errors, warnings) {
     const penalty = errors * 20 + warnings * 6;
@@ -58,7 +59,10 @@ export async function runCheck(options) {
     if (!disabledDetectors.has("phantom-packages") && changes.length > 0) {
         rawFindings.push(...(await detectPhantomPackages(changes, verifyPackages)));
     }
-    const filtered = dedupeFindings(rawFindings.filter((f) => !disabledRules.has(f.rule)));
+    const afterWaivers = disabledDetectors.has("waiver")
+        ? rawFindings
+        : applyWaivers(changes, rawFindings, { agentMode: options.agentMode ?? false });
+    const filtered = dedupeFindings(afterWaivers.filter((f) => !disabledRules.has(f.rule)));
     const errors = filtered.filter((f) => f.severity === "error").length;
     const warnings = filtered.filter((f) => f.severity === "warn").length;
     const passed = errors === 0 && (!failOnWarn || warnings === 0);

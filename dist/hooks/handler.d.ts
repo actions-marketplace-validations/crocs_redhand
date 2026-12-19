@@ -1,4 +1,4 @@
-export type HookPlatform = "auto" | "antigravity" | "claude";
+export type HookPlatform = "auto" | "antigravity" | "claude" | "codex" | "cursor";
 export interface HookOutcome {
     exitCode: number;
     stdout?: string;

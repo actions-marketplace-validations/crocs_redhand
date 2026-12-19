@@ -276,6 +276,9 @@ describe("Installer end-to-end", () => {
       assert.ok(fs.existsSync(path.join(dir, ".claude/settings.json")));
       assert.ok(fs.existsSync(path.join(dir, ".claude/skills/redhand/SKILL.md")));
       assert.ok(fs.existsSync(path.join(dir, ".codex/skills/redhand/SKILL.md")));
+      assert.ok(fs.existsSync(path.join(dir, ".codex/hooks.json")));
+      assert.ok(fs.existsSync(path.join(dir, ".cursor/skills/redhand/SKILL.md")));
+      assert.ok(fs.existsSync(path.join(dir, ".cursor/hooks.json")));
       assert.ok(fs.existsSync(path.join(dir, ".cursor/rules/redhand.mdc")));
       assert.ok(fs.existsSync(path.join(dir, ".cursor/mcp.json")));
       const preCommitPath = path.join(dir, ".git/hooks/pre-commit");
@@ -396,6 +399,151 @@ describe("Dirty Git session baseline isolation + strict CLI validation", () => {
         failed = true;
       }
       assert.ok(failed, `Expected CLI to fail for args: ${badArgs.join(" ")}`);
+    }
+  });
+});
+
+describe("Cursor & OpenAI Codex native lifecycle hooks", () => {
+  it("enforces Cursor hooks (sessionStart, beforeShellExecution, stop + blocks agent-self-waiver)", async () => {
+    const dir = makeTempDir("redhand-cursor-");
+    const convId = `cursor-${Date.now()}`;
+    try {
+      const srcFile = path.join(dir, "service.ts");
+      fs.writeFileSync(srcFile, "export function fetchUser(id: string) { return id; }\n", "utf8");
+
+      // 1. sessionStart snapshots non-Git workspace.
+      const startRes = await processHookInput(
+        JSON.stringify({
+          hook_event_name: "sessionStart",
+          conversation_id: convId,
+          workspace_roots: [dir],
+        }),
+        "auto",
+      );
+      assert.equal(startRes.exitCode, 0);
+
+      // 2. beforeShellExecution blocks --no-verify.
+      const bypassCmd = ["git", "commit", "--no-verify", "-m", "skip"].join(" ");
+      const shellDeny = await processHookInput(
+        JSON.stringify({
+          hook_event_name: "beforeShellExecution",
+          conversation_id: convId,
+          workspace_roots: [dir],
+          command: bypassCmd,
+        }),
+        "auto",
+      );
+      assert.equal(JSON.parse(shellDeny.stdout ?? "{}").permission, "deny");
+
+      // 3. Agent adds 'as any' AND tries to forge its own redhand-allow waiver!
+      const forgedWaiver = [
+        "// redhand-allow(as-any-cast): agent self-granted shortcut until 2028-01-01",
+        "export function fetchUser(id: unknown): string { return id as any; }",
+      ].join("\n");
+      fs.writeFileSync(srcFile, `${forgedWaiver}\n`, "utf8");
+
+      const stopBlocked = await processHookInput(
+        JSON.stringify({
+          hook_event_name: "stop",
+          conversation_id: convId,
+          workspace_roots: [dir],
+          status: "completed",
+          loop_count: 0,
+        }),
+        "auto",
+      );
+      const stopJson = JSON.parse(stopBlocked.stdout ?? "{}") as { followup_message?: string };
+      assert.ok(stopJson.followup_message, "Expected Cursor stop hook to emit followup_message");
+      assert.match(stopJson.followup_message!, /agent-self-waiver/);
+      assert.match(stopJson.followup_message!, /as-any-cast/);
+
+      // 4. Agent fixes the types properly -> stop hook returns clean {}.
+      fs.writeFileSync(
+        srcFile,
+        "export function fetchUser(id: unknown): string { return String(id); }\n",
+        "utf8",
+      );
+      const stopClean = await processHookInput(
+        JSON.stringify({
+          hook_event_name: "stop",
+          conversation_id: convId,
+          workspace_roots: [dir],
+          status: "completed",
+          loop_count: 1,
+        }),
+        "auto",
+      );
+      assert.equal(stopClean.stdout, "{}");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces OpenAI Codex CLI hooks (apply_patch snapshot + weakened assertion exit 2 block)", async () => {
+    const dir = makeTempDir("redhand-codex-");
+    const sessId = `codex-${Date.now()}`;
+    try {
+      const testFile = path.join(dir, "price.test.ts");
+      fs.writeFileSync(
+        testFile,
+        'it("calculates price", () => {\n  expect(calcPrice(2)).toBe(200);\n});\n',
+        "utf8",
+      );
+
+      // 1. Codex PreToolUse with apply_patch snapshots target file before patch applies.
+      const patchText = "*** Begin Patch\n*** Update File: price.test.ts\n@@\n*** End Patch";
+      const preRes = await processHookInput(
+        JSON.stringify({
+          session_id: sessId,
+          turn_id: "turn-1",
+          cwd: dir,
+          hook_event_name: "PreToolUse",
+          tool_name: "apply_patch",
+          tool_input: { input: patchText },
+        }),
+        "auto",
+      );
+      assert.equal(preRes.exitCode, 0);
+
+      // 2. Agent weakens assertion from toBe(200) to toBeDefined().
+      fs.writeFileSync(
+        testFile,
+        'it("calculates price", () => {\n  expect(calcPrice(2)).toBeDefined();\n});\n',
+        "utf8",
+      );
+
+      const stopBlocked = await processHookInput(
+        JSON.stringify({
+          session_id: sessId,
+          turn_id: "turn-1",
+          cwd: dir,
+          hook_event_name: "Stop",
+          stop_hook_active: false,
+        }),
+        "auto",
+      );
+      assert.equal(stopBlocked.exitCode, 2);
+      assert.match(stopBlocked.stderr ?? "", /test-assertion-weakened/);
+
+      // 3. Agent restores real assertion -> Codex Stop hook exits 0.
+      fs.writeFileSync(
+        testFile,
+        'it("calculates price", () => {\n  expect(calcPrice(2)).toBe(200);\n});\n',
+        "utf8",
+      );
+      const stopClean = await processHookInput(
+        JSON.stringify({
+          session_id: sessId,
+          turn_id: "turn-2",
+          cwd: dir,
+          hook_event_name: "Stop",
+          stop_hook_active: true,
+        }),
+        "auto",
+      );
+      assert.equal(stopClean.exitCode, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

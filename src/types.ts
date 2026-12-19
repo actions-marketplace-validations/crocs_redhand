@@ -6,7 +6,8 @@ export type DetectorId =
   | "hollow-stubs"
   | "blast-radius"
   | "phantom-packages"
-  | "secret-safety";
+  | "secret-safety"
+  | "waiver";
 
 export type Language = "ts" | "js" | "py" | "go" | "rs" | "json" | "toml" | "other";
 
@@ -58,6 +59,7 @@ export interface CheckOptions {
   baseRef?: string;
   sessionId?: string;
   gitSessionScoped?: boolean;
+  agentMode?: boolean;
   verifyPackages?: boolean;
   failOnWarn?: boolean;
   files?: string[];

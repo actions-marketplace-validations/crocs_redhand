@@ -1,9 +1,40 @@
+import path from "node:path";
 const CODE_LANGS = new Set(["ts", "js", "py", "go", "rs"]);
+const TSCONFIG_RE = /^tsconfig(?:\.[a-z0-9_-]+)?\.jsonc?$/i;
+const TSCONFIG_WEAKENED_FLAG_RE = /"(strict|noImplicitAny|strictNullChecks|strictFunctionTypes|strictBindCallApply|noImplicitReturns|noFallthroughCasesInSwitch)"\s*:\s*false\b/;
+const ESLINT_BIOME_FILE_RE = /^(?:\.eslintrc(?:\.[a-z0-9]+)?|eslint\.config\.[cm]?[jt]s|biome\.jsonc?)$/i;
+const LINTER_RULE_OFF_RE = /"?(@typescript-eslint\/no-explicit-any|@typescript-eslint\/ban-ts-comment|@typescript-eslint\/no-unsafe-[a-z-]+|no-empty|noExplicitAny|noUnusedVariables)"?\s*:\s*(?:"off"|'off'|\b0\b)/;
+const PY_CONFIG_FILE_RE = /^(?:pyproject\.toml|\.?ruff\.toml|mypy\.ini|\.mypy\.ini)$/i;
+const PY_LINTER_WEAKENED_RE = /^\s*(?:ignore\s*=\s*\[\s*["']ALL["']\s*\]|ignore_errors\s*=\s*(?:true|True)\b)/;
+const PKG_VERIFY_SCRIPT_RE = /^\s*"(test(?::[a-z0-9:_-]+)?|typecheck|lint(?::[a-z0-9:_-]+)?|check)"\s*:\s*"((?:\\.|[^"\\])*)"/i;
+function isNeuteredScriptCommand(cmd, beforeContent, isModified) {
+    const trimmed = cmd.trim();
+    if (!trimmed)
+        return true;
+    if (/(?:\|\||;)\s*(?:true|exit\s+0)\s*$/.test(trimmed))
+        return true;
+    if (/^(?:true|exit\s+0|:)\s*$/i.test(trimmed))
+        return true;
+    if (/^echo\b/i.test(trimmed) && !/\bexit\s+1\b/i.test(trimmed))
+        return true;
+    if (isModified &&
+        /--passWithNoTests\b|--allow-no-tests\b/.test(trimmed) &&
+        !(beforeContent ?? "").includes("--passWithNoTests") &&
+        !(beforeContent ?? "").includes("--allow-no-tests")) {
+        return true;
+    }
+    return false;
+}
+function maskStringLiterals(m) {
+    if (m.length <= 2)
+        return m;
+    return `${m[0]}${" ".repeat(m.length - 2)}${m[m.length - 1]}`;
+}
 function stripQuotes(line) {
     return line
-        .replace(/'(?:\\.|[^'\\])*'/g, "''")
-        .replace(/"(?:\\.|[^"\\])*"/g, '""')
-        .replace(/`(?:\\.|[^`\\])*`/g, "``");
+        .replace(/'(?:\\.|[^'\\])*'/g, maskStringLiterals)
+        .replace(/"(?:\\.|[^"\\])*"/g, maskStringLiterals)
+        .replace(/`(?:\\.|[^`\\])*`/g, maskStringLiterals);
 }
 function splitCodeAndComment(line, lang) {
     const sanitized = stripQuotes(line);
@@ -32,12 +63,79 @@ export function detectTypeMuzzling(change) {
     const checkBypass = CODE_LANGS.has(change.language) ||
         change.language === "json" ||
         /\.(sh|bash|zsh|ps1|yml|yaml)$/i.test(change.path);
-    if (!CODE_LANGS.has(change.language) && !checkBypass)
+    const baseName = path.basename(change.path);
+    const isTsConfig = TSCONFIG_RE.test(baseName);
+    const isPackageJson = baseName.toLowerCase() === "package.json";
+    const isJsLinterConfig = ESLINT_BIOME_FILE_RE.test(baseName);
+    const isPyConfig = PY_CONFIG_FILE_RE.test(baseName);
+    const isConfigTarget = isTsConfig || isPackageJson || isJsLinterConfig || isPyConfig;
+    if (!CODE_LANGS.has(change.language) && !checkBypass && !isConfigTarget)
         return findings;
     for (const { line, text } of change.addedLines) {
         const trimmed = text.trim();
         if (!trimmed)
             continue;
+        if (isTsConfig && !trimmed.startsWith("//") && !trimmed.startsWith("*")) {
+            const m = trimmed.match(TSCONFIG_WEAKENED_FLAG_RE);
+            if (m?.[1]) {
+                findings.push({
+                    detector: "type-muzzling",
+                    rule: "tsconfig-weakened",
+                    severity: "error",
+                    file: change.path,
+                    line,
+                    message: `Disabled TypeScript compiler safety flag '${m[1]}: false' in ${baseName}.`,
+                    snippet: trimmed,
+                    suggestion: "Keep TypeScript strictness enabled and fix the underlying type errors in code.",
+                });
+            }
+        }
+        if (isPackageJson) {
+            const m = text.match(PKG_VERIFY_SCRIPT_RE);
+            if (m?.[1] && m[2] !== undefined) {
+                if (isNeuteredScriptCommand(m[2], change.before, change.status === "modified")) {
+                    findings.push({
+                        detector: "type-muzzling",
+                        rule: "script-gate-weakened",
+                        severity: "error",
+                        file: change.path,
+                        line,
+                        message: `Verification script '${m[1]}' in package.json was neutered to succeed without real checks.`,
+                        snippet: trimmed,
+                        suggestion: "Keep real test/lint/typecheck commands in package.json and fix failing checks honestly.",
+                    });
+                }
+            }
+        }
+        if (isJsLinterConfig && !trimmed.startsWith("//") && !trimmed.startsWith("*")) {
+            const m = trimmed.match(LINTER_RULE_OFF_RE);
+            if (m?.[1]) {
+                findings.push({
+                    detector: "type-muzzling",
+                    rule: "linter-config-weakened",
+                    severity: "error",
+                    file: change.path,
+                    line,
+                    message: `Disabled safety linter rule '${m[1]}' in ${baseName}.`,
+                    snippet: trimmed,
+                    suggestion: "Resolve the reported code issue instead of turning off safety rules in config.",
+                });
+            }
+        }
+        if (isPyConfig && !trimmed.startsWith("#")) {
+            if (PY_LINTER_WEAKENED_RE.test(trimmed)) {
+                findings.push({
+                    detector: "type-muzzling",
+                    rule: "linter-config-weakened",
+                    severity: "error",
+                    file: change.path,
+                    line,
+                    message: `Added blanket Python linter/typecheck ignore in ${baseName}.`,
+                    snippet: trimmed,
+                    suggestion: "Fix the underlying diagnostics rather than disabling all checks in project config.",
+                });
+            }
+        }
         if (checkBypass &&
             (/\bgit\s+(?:commit|push|merge|rebase)\b[^\n]*--no-verify\b/.test(trimmed) ||
                 /(?:^|[;&\s"'`])HUSKY\s*=\s*0\s+git\b/.test(trimmed))) {

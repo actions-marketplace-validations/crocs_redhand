@@ -83,7 +83,7 @@ export async function handleMcpRequest(req) {
             result: {
                 protocolVersion: requestedVersion,
                 capabilities: { tools: {} },
-                serverInfo: { name: "redhand", version: "1.0.0" },
+                serverInfo: { name: "redhand", version: "1.1.0" },
             },
         };
     }
@@ -105,6 +105,7 @@ export async function handleMcpRequest(req) {
                     mode,
                     baseRef: typeof args.baseRef === "string" ? args.baseRef : undefined,
                     verifyPackages: typeof args.verifyPackages === "boolean" ? args.verifyPackages : undefined,
+                    agentMode: true,
                 });
                 const text = result.passed
                     ? formatTerminal(result, false)

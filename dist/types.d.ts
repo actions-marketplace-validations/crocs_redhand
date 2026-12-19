@@ -1,5 +1,5 @@
 export type Severity = "error" | "warn";
-export type DetectorId = "test-tampering" | "type-muzzling" | "hollow-stubs" | "blast-radius" | "phantom-packages" | "secret-safety";
+export type DetectorId = "test-tampering" | "type-muzzling" | "hollow-stubs" | "blast-radius" | "phantom-packages" | "secret-safety" | "waiver";
 export type Language = "ts" | "js" | "py" | "go" | "rs" | "json" | "toml" | "other";
 export type FileStatus = "added" | "modified" | "deleted" | "scanned";
 export type CheckMode = "git" | "snapshot" | "scan";
@@ -43,6 +43,7 @@ export interface CheckOptions {
     baseRef?: string;
     sessionId?: string;
     gitSessionScoped?: boolean;
+    agentMode?: boolean;
     verifyPackages?: boolean;
     failOnWarn?: boolean;
     files?: string[];

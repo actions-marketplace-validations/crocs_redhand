@@ -70,6 +70,17 @@ const SECRET_RULES: SecretRule[] = [
   },
 ];
 
+const SECRET_ENV_NAME =
+  "(?:[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|ACCESS_KEY|AUTH_TOKEN|JWT_KEY)[A-Z0-9_]*)";
+
+const JS_SECRET_FALLBACK_RE = new RegExp(
+  `\\bprocess\\.env(?:\\.${SECRET_ENV_NAME}|\\[\\s*['"]${SECRET_ENV_NAME}['"]\\s*\\])\\s*(?:\\?\\?|\\|\\|)\\s*['"\`][^'"\`\\s][^'"\`]{2,}['"\`]`,
+);
+
+const PY_SECRET_FALLBACK_RE = new RegExp(
+  `\\bos\\.(?:getenv|environ\\.get)\\s*\\(\\s*['"]${SECRET_ENV_NAME}['"]\\s*,\\s*['"][^'"\\s][^'"]{2,}['"]\\s*\\)`,
+);
+
 function isExampleFile(filePath: string): boolean {
   const lower = path.basename(filePath).toLowerCase();
   return (
@@ -99,6 +110,25 @@ export function detectSecretSafety(change: FileChange): Finding[] {
           line,
           message: item.message,
           suggestion: item.suggestion,
+        });
+      }
+    }
+
+    if (!change.isTest && !trimmed.startsWith("//") && !trimmed.startsWith("#") && !trimmed.startsWith("*")) {
+      const isJsFallback =
+        (change.language === "ts" || change.language === "js") && JS_SECRET_FALLBACK_RE.test(text);
+      const isPyFallback = change.language === "py" && PY_SECRET_FALLBACK_RE.test(text);
+      if (isJsFallback || isPyFallback) {
+        findings.push({
+          detector: "secret-safety",
+          rule: "secret-env-fallback",
+          severity: "error",
+          file: change.path,
+          line,
+          message: "Hardcoded fallback value supplied for a secret environment variable.",
+          snippet: trimmed,
+          suggestion:
+            "Fail fast when a required secret env var is missing instead of falling back to a hardcoded default.",
         });
       }
     }

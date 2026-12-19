@@ -29,9 +29,9 @@ Once a long session fills up the context window, coding agents routinely drift a
 
 Instead of asking the model nicely, **redhand** wires into the harness lifecycle:
 
-1. `SessionStart` & `PreToolUse` record any pre-existing uncommitted files (so the agent is never blamed for your own work-in-progress), block `git commit --no-verify` / `HUSKY=0`, and snapshot touched files in folders without Git.
-2. `Stop` runs all six detectors strictly against what the agent changed during the turn (skipping pure Q&A turns with zero edits).
-3. If violations are found, the hook blocks completion (`exit 2` in Claude Code, `{"decision":"continue"}` in Antigravity) and hands the exact `file:line` list back to the agent so it fixes the code honestly. A configurable block cap (`maxStopBlocks: 3`) prevents infinite loops.
+1. `SessionStart` & `PreToolUse` (`beforeShellExecution` in Cursor) record any pre-existing uncommitted files (so the agent is never blamed for your own work-in-progress), block `git commit --no-verify` / `HUSKY=0`, and snapshot touched files in folders without Git.
+2. `Stop` runs all detectors strictly against what the agent changed during the turn (skipping pure Q&A turns with zero edits).
+3. If violations are found, the hook blocks completion (`exit 2` in Claude Code & Codex CLI, `{"decision":"continue"}` in Antigravity, `{"followup_message":...}` in Cursor) and hands the exact `file:line` list back to the agent so it fixes the code honestly. A configurable block cap (`maxStopBlocks: 3`) prevents infinite loops.
 
 ## Quick start
 
@@ -77,23 +77,37 @@ node ./dist/cli.js install --target all --scope global
 
 | Agent | What gets loaded |
 | --- | --- |
-| **Antigravity** | Root `plugin.json`, `hooks.json` (`PreToolUse` + `Stop`), `mcp_config.json`, `skills/redhand/SKILL.md`, `rules/AGENTS.md` |
+| **Antigravity** | Root `plugin.json`, `hooks.json` (`SessionStart` + `PreToolUse` + `Stop`), `mcp_config.json`, `skills/redhand/SKILL.md`, `rules/AGENTS.md` |
 | **Claude Code** | `.claude-plugin/plugin.json`, `hooks/claude-hooks.json` (`exit 2` Stop guard), `skills/redhand/SKILL.md`, built-in MCP |
-| **OpenAI Codex** | `skills/redhand/SKILL.md` + MCP server (`redhand mcp`) |
-| **Cursor** | `.cursor/rules/redhand.mdc` + `.cursor/mcp.json` |
+| **OpenAI Codex** | `.codex/hooks.json` (`SessionStart` + `PreToolUse` + `exit 2` `Stop` guard), `skills/redhand/SKILL.md`, MCP server (`redhand mcp`) |
+| **Cursor** | `.cursor/hooks.json` (`sessionStart` + `beforeShellExecution` + `stop` `followup_message` guard), `.cursor/skills/redhand/SKILL.md`, `.cursor/rules/redhand.mdc`, `.cursor/mcp.json` |
 
 ## What it catches
 
-Six fast static detectors covering TypeScript, JavaScript, Python, Go, and Rust:
+Fast static detectors covering TypeScript, JavaScript, Python, Go, Rust, and project configs:
 
 | Detector | What it flags |
 | --- | --- |
-| `test-tampering` | Added `.skip` / `.only` / `xit` / `@pytest.mark.skip` / `xfail` / `t.Skip` / `#[ignore]`, tautologies (`expect(true).toBe(true)`, `assert True`), commented-out assertions, net assertion deletion in modified test files, deleted test files, empty tests, `process.exit(0)` / `sys.exit(0)` inside tests |
-| `type-muzzling` | Newly added `@ts-ignore`, `@ts-nocheck`, bare `@ts-expect-error`, `as any`, blanket `eslint-disable`, bare Python `# type: ignore` / `# noqa`, Rust `#[allow(warnings)]`, bare Go `//nolint`, and `--no-verify` / `HUSKY=0` |
+| `test-tampering` | Added `.skip` / `.only` / `xit` / `@pytest.mark.skip` / `xfail` / `t.Skip` / `#[ignore]`, weakened assertions (`expect(x).toBe(42)` downgraded to `toBeDefined()` / `expect.anything()` / `is not None`), silent edits to expected values in existing tests (`warn`), tautologies (`expect(true).toBe(true)`), commented-out or deleted assertions, deleted test files, empty tests, `process.exit(0)` / `sys.exit(0)` |
+| `type-muzzling` | Newly added `@ts-ignore`, `@ts-nocheck`, bare `@ts-expect-error`, `as any`, blanket `eslint-disable`, bare Python `# type: ignore` / `# noqa`, Rust `#[allow(warnings)]`, bare Go `//nolint`, `--no-verify` / `HUSKY=0`, plus config/script sabotage (`"strict": false` / `"noImplicitAny": false` in `tsconfig.json`, disabling safety rules in ESLint/Biome/`pyproject.toml`, neutering `package.json` `"test"` with `|| true` or `--passWithNoTests`) |
 | `hollow-stubs` | `throw new Error("not implemented")`, `raise NotImplementedError`, `todo!()`, `unimplemented!()`, single-line and multi-line empty `catch {}` / `except: pass`, leftover `TODO: implement` / placeholder comments, hardcoded `mock*` variables in `src/` |
 | `blast-radius` | Newly added relative imports that don't exist on disk; removed/renamed exports still imported by other files; exported functions whose required parameter count increased while callers still pass fewer arguments |
 | `phantom-packages` | Placeholder or malformed dependencies in `package.json`, `requirements.txt`, and `pyproject.toml`; with `--verify-packages`, queries npm and PyPI (`HTTP 404` catches hallucinated package names) |
-| `secret-safety` | Leaked AWS, GitHub, Stripe, Slack, OpenAI/Anthropic keys, private key blocks, `rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, Python `verify=False` (skips `.env.example` and docs) |
+| `secret-safety` | Leaked AWS, GitHub, Stripe, Slack, OpenAI/Anthropic keys, private key blocks, hardcoded secret env fallbacks (`process.env.JWT_SECRET \|\| "dev-secret"`, `os.getenv("AUTH_SECRET", "...")`), `rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, Python `verify=False` (skips `.env.example` and docs) |
+
+## Auditable human waivers (anti-self-waiver guarded)
+
+Quarantined flaky `.skip` tests and justified `@ts-ignore` lines exist in real codebases. Developers can waive a specific rule on the next line (or inline) with a written reason and expiry date:
+
+```ts
+// redhand-allow(ts-ignore): legacy Stripe webhook payload typing until 2027-03-01
+// @ts-ignore
+const event = parseLegacyWebhook(rawBody);
+```
+
+- **Explicit rule, reason, and expiry required** — wildcards (`*`), missing reasons, or missing `until YYYY-MM-DD` dates fail with `waiver-invalid`.
+- **Auto-expiring exceptions** — once the `until` date passes, `redhand` flags `waiver-expired` in local checks and CI so temporary workarounds do not become permanent.
+- **Agents cannot pardon themselves (`agent-self-waiver`)** — pre-existing waivers committed by humans are honored, while any new `redhand-allow` comment added by an agent during a `Stop` hook or `redhand_check` MCP turn is rejected.
 
 ## Works without Git
 

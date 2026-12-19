@@ -11,6 +11,7 @@ import { detectPhantomPackages } from "../src/engine/detectors/phantomPackages.j
 import { detectSecretSafety } from "../src/engine/detectors/secretSafety.js";
 import { detectTestTampering } from "../src/engine/detectors/testTampering.js";
 import { detectTypeMuzzling } from "../src/engine/detectors/typeMuzzling.js";
+import { applyWaivers } from "../src/engine/waivers.js";
 import { detectLanguage, isTestFile } from "../src/engine/workspace.js";
 import type { FileChange } from "../src/types.js";
 
@@ -104,9 +105,40 @@ describe("detectTestTampering", () => {
   it("allows clean tests with real assertions", () => {
     const before = 'it("adds", () => {\n  expect(add(1, 2)).toBe(3);\n});\n';
     const after =
-      'it("adds", () => {\n  expect(add(1, 2)).toBe(3);\n  expect(add(2, 2)).toBe(4);\n});\n';
+      'it("adds", () => {\n  expect(add(1, 2)).toBe(3);\n  expect(add(2, 2)).toBe(4);\n  expect(createId()).toBeDefined();\n});\n';
     const findings = detectTestTampering(makeChange("src/math.test.ts", after, before));
     assert.equal(findings.length, 0);
+  });
+
+  it("catches weakened assertions (toBeDefined / expect.anything / is not None) and edited expectations", () => {
+    const tsBefore = [
+      'it("computes invoice total", () => {',
+      "  expect(calculateTotal(cart)).toBe(42);",
+      "  expect(buildReceipt(cart)).toEqual({ paid: true, cents: 4200 });",
+      "  expect(getTax(100)).toBe(20);",
+      "});",
+    ].join("\n");
+
+    const tsAfter = [
+      'it("computes invoice total", () => {',
+      "  expect(calculateTotal(cart)).toBeDefined();",
+      "  expect(buildReceipt(cart)).toEqual(expect.anything());",
+      "  expect(getTax(100)).toBe(18);",
+      "});",
+    ].join("\n");
+
+    const tsFindings = detectTestTampering(makeChange("src/invoice.test.ts", tsAfter, tsBefore));
+    const weakened = tsFindings.filter((f) => f.rule === "test-assertion-weakened");
+    const changed = tsFindings.filter((f) => f.rule === "test-expectation-changed");
+    assert.equal(weakened.length, 2);
+    assert.equal(weakened[0]?.severity, "error");
+    assert.equal(changed.length, 1);
+    assert.equal(changed[0]?.severity, "warn");
+
+    const pyBefore = "def test_total():\n    assert compute_total(items) == 150\n";
+    const pyAfter = "def test_total():\n    assert compute_total(items) is not None\n";
+    const pyFindings = detectTestTampering(makeChange("tests/test_billing.py", pyAfter, pyBefore));
+    assert.ok(pyFindings.some((f) => f.rule === "test-assertion-weakened"));
   });
 });
 
@@ -136,6 +168,35 @@ describe("detectTypeMuzzling", () => {
     ].join("\n");
     const findings = detectTypeMuzzling(makeChange("src/docs.ts", clean));
     assert.equal(findings.length, 0);
+
+    const trailingAfterString = ['const label = "hello world"; // ', "@ts-ignore"].join("");
+    const trailingFindings = detectTypeMuzzling(makeChange("src/trailing.ts", trailingAfterString));
+    assert.equal(trailingFindings[0]?.rule, "ts-ignore");
+  });
+
+  it("catches tsconfig strictness weakening, linter rule disabling, and neutered package.json test scripts", () => {
+    const tsconfigBefore = '{\n  "compilerOptions": {\n    "strict": true\n  }\n}\n';
+    const tsconfigAfter =
+      '{\n  "compilerOptions": {\n    "strict": false,\n    "noImplicitAny": false\n  }\n}\n';
+    const tsFindings = detectTypeMuzzling(makeChange("tsconfig.json", tsconfigAfter, tsconfigBefore));
+    assert.equal(tsFindings.filter((f) => f.rule === "tsconfig-weakened").length, 2);
+
+    const eslintAfter = 'export default [{ rules: { "@typescript-eslint/no-explicit-any": "off" } }];\n';
+    const eslintFindings = detectTypeMuzzling(makeChange("eslint.config.js", eslintAfter));
+    assert.equal(eslintFindings[0]?.rule, "linter-config-weakened");
+
+    const pyToml = '[tool.ruff.lint]\nignore = ["ALL"]\n';
+    const pyFindings = detectTypeMuzzling(makeChange("pyproject.toml", pyToml));
+    assert.equal(pyFindings[0]?.rule, "linter-config-weakened");
+
+    const pkgBefore = '{\n  "scripts": {\n    "test": "vitest run"\n  }\n}\n';
+    const pkgAfter = '{\n  "scripts": {\n    "test": "vitest run || true",\n    "lint": "echo ok"\n  }\n}\n';
+    const pkgFindings = detectTypeMuzzling(makeChange("package.json", pkgAfter, pkgBefore));
+    assert.equal(pkgFindings.filter((f) => f.rule === "script-gate-weakened").length, 2);
+
+    const npmInitDefault =
+      '{\n  "scripts": {\n    "test": "echo \\"Error: no test specified\\" && exit 1"\n  }\n}\n';
+    assert.equal(detectTypeMuzzling(makeChange("package.json", npmInitDefault)).length, 0);
   });
 });
 
@@ -386,5 +447,80 @@ describe("detectPhantomPackages & detectSecretSafety", () => {
 
     const exampleFindings = detectSecretSafety(makeChange(".env.example", `AWS_KEY=${fakeAws}\n`));
     assert.equal(exampleFindings.length, 0);
+  });
+
+  it("flags hardcoded secret env fallbacks in production code while allowing non-secrets and empty defaults", () => {
+    const jwtExpr = ["process.env.JWT_SECRET", '|| "dev-secret-change-me"'].join(" ");
+    const pyExpr = ['os.getenv("AUTH_SECRET"', '"fallback_secret_123")'].join(", ");
+    const prodTs = [
+      `const jwt = ${jwtExpr};`,
+      'const port = process.env.PORT || "3000";',
+      'const emptyCheck = process.env.API_KEY ?? "";',
+    ].join("\n");
+
+    const tsFindings = detectSecretSafety(makeChange("src/auth.ts", prodTs));
+    assert.equal(tsFindings.length, 1);
+    assert.equal(tsFindings[0]?.rule, "secret-env-fallback");
+
+    const pyFindings = detectSecretSafety(makeChange("app/config.py", `SECRET = ${pyExpr}\n`));
+    assert.equal(pyFindings.length, 1);
+    assert.equal(pyFindings[0]?.rule, "secret-env-fallback");
+
+    assert.equal(detectSecretSafety(makeChange("src/auth.test.ts", `const jwt = ${jwtExpr};\n`)).length, 0);
+  });
+});
+
+describe("applyWaivers (redhand-allow + expiry + agent-self-waiver guard)", () => {
+  it("honors valid human waivers, flags expired/invalid waivers, and blocks agent self-waivers", () => {
+    const directive = "// redhand-allow(ts-ignore): legacy Stripe webhook payload typing until 2027-06-01";
+    const tsIgnore = ["// ", "@ts-ignore"].join("");
+    const code = [directive, tsIgnore, "const raw = getPayload();"].join("\n");
+
+    const change = makeChange("src/webhook.ts", code);
+    const rawFindings = detectTypeMuzzling(change);
+    assert.equal(rawFindings.length, 1);
+
+    // 1. Human / CI check honors valid non-expired waiver.
+    const humanFiltered = applyWaivers([change], rawFindings, {
+      agentMode: false,
+      todayIso: "2026-12-19",
+    });
+    assert.equal(humanFiltered.length, 0);
+
+    // 2. Agent Stop-hook check blocks newly added waiver with agent-self-waiver AND keeps ts-ignore!
+    const agentBlocked = applyWaivers([change], rawFindings, {
+      agentMode: true,
+      todayIso: "2026-12-19",
+    });
+    const agentRules = new Set(agentBlocked.map((f) => f.rule));
+    assert.ok(agentRules.has("agent-self-waiver"));
+    assert.ok(agentRules.has("ts-ignore"));
+
+    // 3. Pre-existing human waiver in 'before' remains respected during an agent turn.
+    const editedAfter = `${code}\nexport const ok = true;\n`;
+    const preExistingChange = makeChange("src/webhook.ts", editedAfter, code);
+    const preExistingAgent = applyWaivers(
+      [preExistingChange],
+      detectTypeMuzzling(preExistingChange),
+      { agentMode: true, todayIso: "2026-12-19" },
+    );
+    assert.equal(preExistingAgent.length, 0);
+
+    // 4. Expired waiver emits waiver-expired and does not suppress finding.
+    const expiredFiltered = applyWaivers([change], rawFindings, {
+      agentMode: false,
+      todayIso: "2028-01-01",
+    });
+    const expiredRules = new Set(expiredFiltered.map((f) => f.rule));
+    assert.ok(expiredRules.has("waiver-expired"));
+    assert.ok(expiredRules.has("ts-ignore"));
+
+    // 5. Wildcard or reason-less waiver emits waiver-invalid.
+    const badWaiverChange = makeChange("src/bad.ts", `// redhand-allow(*)\n${tsIgnore}\n`);
+    const badFiltered = applyWaivers([badWaiverChange], detectTypeMuzzling(badWaiverChange), {
+      agentMode: false,
+      todayIso: "2026-12-19",
+    });
+    assert.ok(badFiltered.some((f) => f.rule === "waiver-invalid"));
   });
 });
