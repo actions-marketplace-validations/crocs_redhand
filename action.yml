@@ -1,0 +1,59 @@
+name: "Redhand Integrity Check"
+description: "Catch test tampering, @ts-ignore/as any muzzling, unfinished stubs, broken callers, and hallucinated packages in pull requests."
+author: "redhand"
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  base-ref:
+    description: "Git base ref to diff against (e.g. origin/main)."
+    required: false
+    default: ""
+  mode:
+    description: "Check mode: auto, git, or scan."
+    required: false
+    default: "auto"
+  verify-packages:
+    description: "Verify newly added npm/PyPI dependencies against public registries."
+    required: false
+    default: "true"
+  fail-on-warn:
+    description: "Fail the workflow on warnings as well as errors."
+    required: false
+    default: "false"
+  format:
+    description: "Output format: terminal, json, sarif, or markdown."
+    required: false
+    default: "terminal"
+  sarif-file:
+    description: "Optional file path to write SARIF output for GitHub Code Scanning."
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+
+    - name: Run Redhand Check
+      shell: bash
+      run: |
+        ARGS=("check" "--mode" "${{ inputs.mode }}" "--format" "${{ inputs.format }}")
+        if [ -n "${{ inputs.base-ref }}" ]; then
+          ARGS+=("--base" "${{ inputs.base-ref }}")
+        fi
+        if [ "${{ inputs.verify-packages }}" = "true" ]; then
+          ARGS+=("--verify-packages")
+        fi
+        if [ "${{ inputs.fail-on-warn }}" = "true" ]; then
+          ARGS+=("--fail-on-warn")
+        fi
+        if [ -n "${{ inputs.sarif-file }}" ]; then
+          node "${{ github.action_path }}/dist/cli.js" "${ARGS[@]}" --format sarif > "${{ inputs.sarif-file }}"
+        else
+          node "${{ github.action_path }}/dist/cli.js" "${ARGS[@]}"
+        fi

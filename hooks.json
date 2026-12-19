@@ -1,0 +1,30 @@
+{
+  "redhand-guard": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./dist/cli.js hook --platform antigravity",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./dist/cli.js hook --platform antigravity",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./dist/cli.js hook --platform antigravity",
+        "timeout": 30
+      }
+    ]
+  }
+}

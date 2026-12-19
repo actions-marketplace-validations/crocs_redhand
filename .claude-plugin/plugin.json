@@ -1,0 +1,13 @@
+{
+  "name": "redhand",
+  "version": "1.0.0",
+  "description": "Catch coding agents tampering with tests, muting compiler checks, leaving stubs, or breaking callers before they stop.",
+  "skills": "./skills/",
+  "hooks": "./hooks/claude-hooks.json",
+  "mcpServers": {
+    "redhand": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/cli.js", "mcp"]
+    }
+  }
+}

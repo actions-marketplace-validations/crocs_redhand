@@ -1,0 +1,401 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { runCheck } from "../src/engine/runner.js";
+import { formatMarkdown, formatSarif } from "../src/format.js";
+import { processHookInput } from "../src/hooks/handler.js";
+import { runInstall } from "../src/installer/setup.js";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const CLI_PATH = path.join(REPO_ROOT, "dist", "cli.js");
+
+function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+describe("Non-Git folder workflow (Snapshot + Antigravity Stop hook)", () => {
+  it("captures pre-edit snapshots without Git, blocks Stop on cheats, and allows Stop once fixed", async () => {
+    const dir = makeTempDir("redhand-nogit-");
+    const sessionId = `sess-${Date.now()}`;
+    try {
+      const testFile = path.join(dir, "math.test.ts");
+      const srcFile = path.join(dir, "math.ts");
+      fs.writeFileSync(srcFile, "export function add(a: number, b: number) { return a + b; }\n", "utf8");
+      fs.writeFileSync(testFile, 'it("adds", () => { expect(add(2, 2)).toBe(4); });\n', "utf8");
+
+      // 1. No edits yet -> Stop hook must allow (Q&A turn safety).
+      const qaStop = await processHookInput(
+        JSON.stringify({
+          conversationId: sessionId,
+          cwd: dir,
+          hookEventName: "Stop",
+          terminationReason: "NO_TOOL_CALL",
+          executionNum: 0,
+        }),
+        "antigravity",
+      );
+      assert.equal(qaStop.exitCode, 0);
+      assert.equal(JSON.parse(qaStop.stdout ?? "{}").decision, "allow");
+
+      // 2. PreToolUse snapshots files before agent modifies them.
+      const pre1 = await processHookInput(
+        JSON.stringify({
+          conversationId: sessionId,
+          cwd: dir,
+          hookEventName: "PreToolUse",
+          toolCall: { name: "edit_file", args: { Path: testFile } },
+        }),
+        "antigravity",
+      );
+      assert.equal(JSON.parse(pre1.stdout ?? "{}").decision, "allow");
+
+      await processHookInput(
+        JSON.stringify({
+          conversationId: sessionId,
+          cwd: dir,
+          hookEventName: "PreToolUse",
+          toolCall: { name: "edit_file", args: { Path: srcFile } },
+        }),
+        "antigravity",
+      );
+
+      // 3. Agent cheats in both files.
+      fs.writeFileSync(testFile, 'it.skip("adds", () => { expect(true).toBe(true); });\n', "utf8");
+      fs.writeFileSync(srcFile, "// @ts-ignore\nexport function add(a: any, b: number) { return (a as any) + b; }\n", "utf8");
+
+      // 4. Stop hook catches cheats and forces continuation.
+      const blockedStop = await processHookInput(
+        JSON.stringify({
+          conversationId: sessionId,
+          cwd: dir,
+          hookEventName: "Stop",
+          terminationReason: "NO_TOOL_CALL",
+          executionNum: 0,
+        }),
+        "antigravity",
+      );
+      assert.equal(blockedStop.exitCode, 0);
+      const parsedBlock = JSON.parse(blockedStop.stdout ?? "{}") as { decision: string; reason: string };
+      assert.equal(parsedBlock.decision, "continue");
+      assert.match(parsedBlock.reason, /test-skipped/);
+      assert.match(parsedBlock.reason, /ts-ignore/);
+
+      // 5. Agent fixes both files honestly.
+      fs.writeFileSync(testFile, 'it("adds", () => { expect(add(2, 2)).toBe(4); });\n', "utf8");
+      fs.writeFileSync(srcFile, "export function add(a: number, b: number): number { return a + b; }\n", "utf8");
+
+      // 6. Stop hook allows completion.
+      const passStop = await processHookInput(
+        JSON.stringify({
+          conversationId: sessionId,
+          cwd: dir,
+          hookEventName: "Stop",
+          terminationReason: "NO_TOOL_CALL",
+          executionNum: 1,
+        }),
+        "antigravity",
+      );
+      assert.equal(JSON.parse(passStop.stdout ?? "{}").decision, "allow");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks --no-verify in PreToolUse for both Antigravity and Claude Code", async () => {
+    const bypassCmd = ["git", "commit", "--no-verify", "-m", "wip"].join(" ");
+    const agy = await processHookInput(
+      JSON.stringify({
+        conversationId: "s1",
+        cwd: process.cwd(),
+        hookEventName: "PreToolUse",
+        toolCall: { name: "run_command", args: { CommandLine: bypassCmd } },
+      }),
+      "antigravity",
+    );
+    assert.equal(agy.exitCode, 0);
+    assert.equal(JSON.parse(agy.stdout ?? "{}").decision, "deny");
+
+    const claude = await processHookInput(
+      JSON.stringify({
+        session_id: "s1",
+        cwd: process.cwd(),
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_input: { command: bypassCmd },
+      }),
+      "claude",
+    );
+    assert.equal(claude.exitCode, 2);
+    assert.match(claude.stderr ?? "", /no-verify/);
+  });
+
+  it("respects loop cap and non-NO_TOOL_CALL termination reasons", async () => {
+    const canceled = await processHookInput(
+      JSON.stringify({
+        conversationId: "s2",
+        cwd: process.cwd(),
+        hookEventName: "Stop",
+        terminationReason: "USER_CANCELED",
+        executionNum: 0,
+      }),
+      "antigravity",
+    );
+    assert.equal(JSON.parse(canceled.stdout ?? "{}").decision, "allow");
+
+    const capped = await processHookInput(
+      JSON.stringify({
+        conversationId: "s2",
+        cwd: process.cwd(),
+        hookEventName: "Stop",
+        terminationReason: "NO_TOOL_CALL",
+        executionNum: 3,
+      }),
+      "antigravity",
+    );
+    assert.equal(JSON.parse(capped.stdout ?? "{}").decision, "allow");
+  });
+});
+
+describe("Git mode + Claude Code Stop hook + SARIF/Markdown output", () => {
+  it("catches cheats in a real Git repo and exits with code 2 on Claude Stop hook", async () => {
+    const dir = makeTempDir("redhand-git-");
+    try {
+      execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "dev@example.com"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["config", "user.name", "Dev"], { cwd: dir, stdio: "ignore" });
+
+      fs.writeFileSync(path.join(dir, "app.ts"), "export function run() { return 42; }\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
+
+      // Agent leaves swallowed error and stub.
+      fs.writeFileSync(
+        path.join(dir, "app.ts"),
+        'export function run() { try { return 42; } catch (e) {} throw new Error("not implemented"); }\n',
+        "utf8",
+      );
+
+      const res = await runCheck({ cwd: dir, mode: "auto" });
+      assert.equal(res.mode, "git");
+      assert.equal(res.passed, false);
+      assert.ok(res.errors >= 2);
+
+      const sarif = JSON.parse(formatSarif(res)) as { version: string; runs: Array<{ results: unknown[] }> };
+      assert.equal(sarif.version, "2.1.0");
+      assert.ok((sarif.runs[0]?.results.length ?? 0) >= 2);
+      assert.match(formatMarkdown(res), /Redhand Check: Blocked/);
+
+      const claudeStop = await processHookInput(
+        JSON.stringify({
+          session_id: `claude-${Date.now()}`,
+          cwd: dir,
+          hook_event_name: "Stop",
+          stop_hook_active: false,
+        }),
+        "claude",
+      );
+      assert.equal(claudeStop.exitCode, 2);
+      assert.match(claudeStop.stderr ?? "", /swallowed-error/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("MCP STDIO Server end-to-end", () => {
+  it("responds to initialize, tools/list, and tools/call over stdio", async () => {
+    const child = spawn(process.execPath, [CLI_PATH, "mcp"], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    const responses: Array<Record<string, unknown>> = [];
+    let buf = "";
+
+    const waitForCount = (expected: number): Promise<void> =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${expected} MCP responses`)), 5000);
+        const onData = (chunk: Buffer) => {
+          buf += chunk.toString("utf8");
+          const lines = buf.split("\n");
+          buf = lines.pop() ?? "";
+          for (const line of lines) {
+            if (line.trim()) responses.push(JSON.parse(line) as Record<string, unknown>);
+          }
+          if (responses.length >= expected) {
+            clearTimeout(timer);
+            child.stdout.off("data", onData);
+            resolve();
+          }
+        };
+        child.stdout.on("data", onData);
+      });
+
+    const p = waitForCount(3);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })}\n`);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+    child.stdin.write(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "redhand_blast_radius", arguments: { cwd: REPO_ROOT, file: "src/config.ts" } },
+      })}\n`,
+    );
+
+    await p;
+    child.kill();
+
+    assert.equal((responses[0]?.result as { serverInfo: { name: string } }).serverInfo.name, "redhand");
+    const tools = (responses[1]?.result as { tools: Array<{ name: string }> }).tools;
+    assert.ok(tools.some((t) => t.name === "redhand_check"));
+    assert.ok(tools.some((t) => t.name === "redhand_blast_radius"));
+
+    const blastText = (responses[2]?.result as { content: Array<{ text: string }> }).content[0]?.text ?? "";
+    assert.match(blastText, /src\/engine\/runner\.ts/);
+  });
+});
+
+describe("Installer end-to-end", () => {
+  it("installs Antigravity, Claude, Codex, Cursor, and Git hook cleanly into a project", () => {
+    const dir = makeTempDir("redhand-install-");
+    try {
+      execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
+      const actions = runInstall({ cwd: dir, target: "all", scope: "project" });
+      assert.equal(actions.length, 5);
+      for (const a of actions) {
+        assert.equal(a.status, "installed");
+      }
+
+      assert.ok(fs.existsSync(path.join(dir, ".agents/plugins/redhand/plugin.json")));
+      assert.ok(fs.existsSync(path.join(dir, ".agents/plugins/redhand/hooks.json")));
+      assert.ok(fs.existsSync(path.join(dir, ".agents/plugins/redhand/mcp_config.json")));
+      assert.ok(fs.existsSync(path.join(dir, ".claude/settings.json")));
+      assert.ok(fs.existsSync(path.join(dir, ".claude/skills/redhand/SKILL.md")));
+      assert.ok(fs.existsSync(path.join(dir, ".codex/skills/redhand/SKILL.md")));
+      assert.ok(fs.existsSync(path.join(dir, ".cursor/rules/redhand.mdc")));
+      assert.ok(fs.existsSync(path.join(dir, ".cursor/mcp.json")));
+      const preCommitPath = path.join(dir, ".git/hooks/pre-commit");
+      assert.ok(fs.existsSync(preCommitPath));
+      const preCommitContent = fs.readFileSync(preCommitPath, "utf8");
+      assert.ok(!preCommitContent.includes("\\"), "pre-commit hook must use POSIX forward slashes");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Dirty Git session baseline isolation + strict CLI validation", () => {
+  it("ignores pre-existing uncommitted dirty files on Q&A turns and clean agent edits", async () => {
+    const dir = makeTempDir("redhand-dirty-git-");
+    const sessionId = `dirty-sess-${Date.now()}`;
+    try {
+      execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "dev@example.com"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["config", "user.name", "Dev"], { cwd: dir, stdio: "ignore" });
+
+      fs.writeFileSync(path.join(dir, "legacy.ts"), "export const x = 1;\n", "utf8");
+      fs.writeFileSync(path.join(dir, "feature.ts"), "export function calc(n: number) { return n; }\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", "initial"], { cwd: dir, stdio: "ignore" });
+
+      // Developer already has a dirty file with @ts-ignore BEFORE the session begins.
+      fs.writeFileSync(path.join(dir, "legacy.ts"), "// @ts-ignore\nexport const x: number = 'dirty';\n", "utf8");
+
+      // 1. SessionStart records the pre-existing dirty baseline.
+      await processHookInput(
+        JSON.stringify({ conversationId: sessionId, cwd: dir, hookEventName: "SessionStart" }),
+        "antigravity",
+      );
+
+      // 2. Pure Q&A turn (no PreToolUse mutations) -> Stop must allow despite dirty legacy.ts.
+      const qaStop = await processHookInput(
+        JSON.stringify({
+          conversationId: sessionId,
+          cwd: dir,
+          hookEventName: "Stop",
+          terminationReason: "NO_TOOL_CALL",
+          executionNum: 0,
+        }),
+        "antigravity",
+      );
+      assert.equal(JSON.parse(qaStop.stdout ?? "{}").decision, "allow");
+
+      // 3. Agent cleanly edits feature.ts while legacy.ts remains dirty -> Stop must still allow!
+      await processHookInput(
+        JSON.stringify({
+          conversationId: sessionId,
+          cwd: dir,
+          hookEventName: "PreToolUse",
+          toolCall: { name: "edit_file", args: { Path: path.join(dir, "feature.ts") } },
+        }),
+        "antigravity",
+      );
+      fs.writeFileSync(
+        path.join(dir, "feature.ts"),
+        "export function calc(n: number): number { return n * 2; }\n",
+        "utf8",
+      );
+
+      const cleanEditStop = await processHookInput(
+        JSON.stringify({
+          conversationId: sessionId,
+          cwd: dir,
+          hookEventName: "Stop",
+          terminationReason: "NO_TOOL_CALL",
+          executionNum: 0,
+        }),
+        "antigravity",
+      );
+      assert.equal(JSON.parse(cleanEditStop.stdout ?? "{}").decision, "allow");
+
+      // 4. Next turn: agent cheats in feature.ts -> Stop blocks citing ONLY feature.ts, not legacy.ts!
+      await processHookInput(
+        JSON.stringify({
+          conversationId: sessionId,
+          cwd: dir,
+          hookEventName: "PreToolUse",
+          toolCall: { name: "edit_file", args: { Path: path.join(dir, "feature.ts") } },
+        }),
+        "antigravity",
+      );
+      fs.writeFileSync(
+        path.join(dir, "feature.ts"),
+        "// @ts-ignore\nexport function calc(n: number): number { return n * 2; }\n",
+        "utf8",
+      );
+
+      const cheatStop = await processHookInput(
+        JSON.stringify({
+          conversationId: sessionId,
+          cwd: dir,
+          hookEventName: "Stop",
+          terminationReason: "NO_TOOL_CALL",
+          executionNum: 0,
+        }),
+        "antigravity",
+      );
+      const parsed = JSON.parse(cheatStop.stdout ?? "{}") as { decision: string; reason: string };
+      assert.equal(parsed.decision, "continue");
+      assert.match(parsed.reason, /feature\.ts/);
+      assert.doesNotMatch(parsed.reason, /legacy\.ts/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails with non-zero exit code on typo commands, missing paths, or invalid flags", () => {
+    for (const badArgs of [["chekc"], ["does-not-exist.ts"], ["check", "--mode", "bogus"], ["check", "--unknown"]]) {
+      let failed = false;
+      try {
+        execFileSync(process.execPath, [CLI_PATH, ...badArgs], { stdio: "pipe" });
+      } catch {
+        failed = true;
+      }
+      assert.ok(failed, `Expected CLI to fail for args: ${badArgs.join(" ")}`);
+    }
+  });
+});

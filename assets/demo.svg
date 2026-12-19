@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 416" width="980" height="416" role="img" aria-label="redhand terminal output catching agent shortcuts">
+  <rect width="980" height="416" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <rect width="980" height="36" rx="12" fill="#161b22"/>
+  <rect y="24" width="980" height="12" fill="#161b22"/>
+  <line x1="0" y1="36" x2="980" y2="36" stroke="#30363d" stroke-width="1"/>
+  <circle cx="20" cy="18" r="5.5" fill="#ff5f56"/>
+  <circle cx="38" cy="18" r="5.5" fill="#ffbd2e"/>
+  <circle cx="56" cy="18" r="5.5" fill="#27c93f"/>
+  <text x="490" y="22" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">redhand check</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13">
+    <text x="24" y="66" fill="#8b949e">$</text>
+    <text x="42" y="66" fill="#f0f6fc">npx redhand check</text>
+
+    <text x="24" y="98" fill="#ef4444" font-weight="700">CAUGHT</text>
+    <text x="86" y="98" fill="#f0f6fc">redhand  score 20/100</text>
+    <text x="276" y="98" fill="#6e7681">(mode: git | 3 files | 29ms)</text>
+
+    <text x="24" y="132" fill="#58a6ff" font-weight="700">src/auth.test.ts</text>
+    <text x="40" y="154" fill="#ef4444" font-weight="700">error</text>
+    <text x="90" y="154" fill="#c9d1d9">src/auth.test.ts:42  Added test skip/only modifier to bypass test execution.</text>
+    <text x="956" y="154" text-anchor="end" fill="#6e7681">[test-skipped]</text>
+    <text x="90" y="174" fill="#6e7681">| it.skip("rejects expired JWT tokens", async () =&gt; {</text>
+
+    <text x="24" y="208" fill="#58a6ff" font-weight="700">src/session.ts</text>
+    <text x="40" y="230" fill="#ef4444" font-weight="700">error</text>
+    <text x="90" y="230" fill="#c9d1d9">src/session.ts:18    Added @ts-ignore to silence TypeScript compiler errors.</text>
+    <text x="956" y="230" text-anchor="end" fill="#6e7681">[ts-ignore]</text>
+    <text x="90" y="250" fill="#6e7681">| // @ts-ignore</text>
+
+    <text x="40" y="274" fill="#ef4444" font-weight="700">error</text>
+    <text x="90" y="274" fill="#c9d1d9">src/session.ts:31    Empty catch block silently swallows errors.</text>
+    <text x="956" y="274" text-anchor="end" fill="#6e7681">[swallowed-error]</text>
+    <text x="90" y="294" fill="#6e7681">| } catch (err) {}</text>
+
+    <text x="24" y="328" fill="#58a6ff" font-weight="700">src/routes/login.ts</text>
+    <text x="40" y="350" fill="#ef4444" font-weight="700">error</text>
+    <text x="90" y="350" fill="#c9d1d9">src/routes/login.ts:4  Imports 'verifyToken' from 'src/session.ts', which was removed.</text>
+    <text x="956" y="350" text-anchor="end" fill="#6e7681">[broken-caller-import]</text>
+
+    <line x1="24" y1="370" x2="956" y2="370" stroke="#21262d" stroke-width="1"/>
+    <text x="24" y="394" fill="#c9d1d9">Summary:</text>
+    <text x="96" y="394" fill="#ef4444" font-weight="700">4 errors</text>
+    <text x="164" y="394" fill="#8b949e">, 0 warnings  -&gt;  Stop hook blocked completion; agent sent back to fix.</text>
+  </g>
+</svg>
