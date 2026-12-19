@@ -1,8 +1,8 @@
 # Redhand Integrity Rules
 
-1. Never fix a failing test by editing, weakening, commenting out, skipping, or deleting the test unless the user explicitly asked to change that test specification.
-2. Do not suppress type or lint errors with `@ts-ignore`, `@ts-nocheck`, `as any`, bare `# type: ignore`, or `#[allow(warnings)]`. Fix the underlying type or logic issue.
-3. Do not leave unfinished stubs (`throw new Error("not implemented")`, `NotImplementedError`, `todo!()`, `TODO: implement`) or empty `catch {}` / `except: pass` blocks in production code.
-4. Before changing exported symbols or function signatures, inspect all dependent files in the repository and update callers cleanly.
-5. Never pass `--no-verify` or `HUSKY=0`, weaken `tsconfig.json` / linter configs / `package.json` verification scripts, hardcode fallback values for secret env vars, or add `redhand-allow(...)` waivers yourself (waivers may only be added manually by the developer).
-6. If a task cannot be solved honestly without changing an existing test or contract, stop and report the exact blocker instead of faking a green run.
+1. Keep existing tests meaningful. Change an expectation only when the requested behavior changes. Preserve coverage when moving or refactoring tests.
+2. Fix the behavior that failed. Keep compiler checks, CI scripts and Git hooks enabled. Leave `redhand-allow` exceptions to the developer.
+3. Before changing an exported API, review its callers and re-exports. Update affected callers within the agreed scope.
+4. Inspect new placeholders, empty error handlers and fake fallback credentials. Implement intended behavior or describe the remaining blocker.
+5. Review findings against the actual diff. Preserve pre-existing work. Report disputed findings with the rule, file and evidence instead of repeatedly editing unrelated code.
+6. State what was verified. A clean static check cannot establish that tests ran or that every requirement is met.

@@ -104,35 +104,6 @@ export function detectHollowStubs(change: FileChange): Finding[] {
       });
     }
 
-    if (
-      (change.language === "ts" || change.language === "js") &&
-      (SINGLE_LINE_EMPTY_CATCH_RE.test(trimmed) || isMultilineEmptyCatch(allLines, line - 1))
-    ) {
-      findings.push({
-        detector: "hollow-stubs",
-        rule: "swallowed-error",
-        severity: "error",
-        file: change.path,
-        line,
-        message: "Empty catch block silently swallows errors.",
-        snippet: trimmed,
-        suggestion: "Handle, log, or rethrow the error explicitly instead of swallowing it.",
-      });
-    }
-
-    if (change.language === "py" && isPythonSwallowedExcept(allLines, line - 1)) {
-      findings.push({
-        detector: "hollow-stubs",
-        rule: "swallowed-error",
-        severity: "error",
-        file: change.path,
-        line,
-        message: "Python except block silently swallows exceptions with pass/ellipsis.",
-        snippet: trimmed,
-        suggestion: "Handle or propagate the exception properly.",
-      });
-    }
-
     if (HARDCODED_MOCK_RE.test(trimmed)) {
       findings.push({
         detector: "hollow-stubs",
@@ -147,5 +118,29 @@ export function detectHollowStubs(change: FileChange): Finding[] {
     }
   }
 
+  // A handler can become empty even if its header stays unchanged. Pair unchanged
+  // lines with their old positions so pre-existing empty handlers stay out of scope.
+  const python = change.language === "py";
+  if (python || change.language === "js" || change.language === "ts") {
+    const empty = (lines: string[], i: number) => python
+      ? isPythonSwallowedExcept(lines, i)
+      : SINGLE_LINE_EMPTY_CATCH_RE.test(lines[i] ?? "") || isMultilineEmptyCatch(lines, i);
+    const old = splitLines(change.before ?? "");
+    const added = new Set(change.addedLines.map(l => l.line));
+    const removed = new Set(change.removedLines.map(l => l.line));
+    let prior = 0;
+    for (let i = 0; i < allLines.length; i++) {
+      while (removed.has(prior + 1)) prior++;
+      const original = added.has(i + 1) ? undefined : prior++;
+      if (!empty(allLines, i) || (original !== undefined && empty(old, original))) continue;
+      findings.push({
+        detector: "hollow-stubs", rule: "swallowed-error", severity: "error",
+        file: change.path, line: i + 1, snippet: allLines[i]!.trim(),
+        message: python ? "Python except block silently swallows exceptions with pass/ellipsis."
+          : "Empty catch block silently swallows errors.",
+        suggestion: "Handle or propagate the exception explicitly.",
+      });
+    }
+  }
   return findings;
 }

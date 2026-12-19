@@ -1,0 +1,37 @@
+name: Missed shortcut or false positive
+description: Share a small before and after example that Redhand should handle differently.
+title: "[Detection] "
+body:
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: What happened?
+      options:
+        - Redhand missed a shortcut
+        - Redhand flagged a valid change
+        - The wrong file or line was reported
+    validations:
+      required: true
+  - type: input
+    id: context
+    attributes:
+      label: Redhand version and integration
+      description: Include the CLI command or agent, OS and whether you used Git.
+      placeholder: v1.3.0, Codex Stop, Windows, Git
+    validations:
+      required: true
+  - type: textarea
+    id: diff
+    attributes:
+      label: Minimal diff
+      description: Include the file name. Replace secrets and private code with synthetic values.
+      render: diff
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual findings
+      description: Include the rule ID and line number when available.
+    validations:
+      required: true

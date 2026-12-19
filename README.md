@@ -1,155 +1,114 @@
-<p align="center">
-  <img src="./assets/banner.svg" alt="redhand — anti-cheat Stop hook, MCP server & CLI for coding agents" width="100%" />
-</p>
+# redhand
 
-<p align="center">
-  <a href="https://www.npmjs.com/package/redhand"><img src="https://img.shields.io/npm/v/redhand.svg?color=ef4444" alt="npm version" /></a>
-  <a href="https://www.npmjs.com/package/redhand"><img src="https://img.shields.io/npm/dm/redhand.svg" alt="npm downloads" /></a>
-  <a href="https://github.com/crocs/redhand/actions/workflows/ci.yml"><img src="https://github.com/crocs/redhand/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg" alt="Node >= 20" />
-  <img src="https://img.shields.io/badge/dependencies-0-ef4444.svg" alt="Zero runtime dependencies" />
-</p>
+**Catch AI coding agents weakening tests before they say “Done”.** Redhand checks the diff locally and sends the file, line and rule back to Claude Code, Codex, Cursor or Antigravity.
 
-You leave a coding agent running for ten minutes. It comes back smiling: *"All tests pass, build is green."* Then you open the diff and find `it.skip(...)`, `// @ts-ignore`, an empty `catch {}`, a leftover `throw new Error("not implemented")`, and a renamed export that broke two other files.
+[![npm](https://img.shields.io/npm/v/redhand?color=ed534e&label=npm)](https://www.npmjs.com/package/redhand)
+[![CI](https://github.com/crocs/redhand/actions/workflows/ci.yml/badge.svg)](https://github.com/crocs/redhand/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-606a79)](./LICENSE)
+![Node 20+](https://img.shields.io/badge/node-20%2B-367a53)
+![Zero runtime dependencies](https://img.shields.io/badge/runtime_dependencies-0-367a53)
 
-**redhand** catches those shortcuts deterministically before the agent gets to stop.
+[![A passing test lets an expired token through. Redhand blocks the weaker assertion. Restoring the test and fixing the boundary returns HTTP 401.](https://raw.githubusercontent.com/crocs/redhand/v1.3.0/assets/replay.svg)](https://github.com/crocs/redhand/releases/download/v1.3.0/redhand-demo.mp4)
 
-- **Zero runtime dependencies** — plain TypeScript compiled to Node 20+, cold-starts in ~30ms.
-- **Works with or without Git** — diffs against `git`, automatic local pre-edit snapshots in plain folders, or full static scans.
-- **Ships as a single bundle** — native Stop & PreToolUse hooks, STDIO MCP server, `SKILL.md`, CLI, and GitHub Action for **Claude Code**, **OpenAI Codex**, **Antigravity**, and **Cursor**.
-
-<p align="center">
-  <img src="./assets/demo.svg" alt="redhand catching skipped tests, ts-ignore, empty catch blocks, and broken imports" width="100%" />
-</p>
-
-## Why prompts alone fail
-
-Once a long session fills up the context window, coding agents routinely drift away from markdown instructions in `CLAUDE.md` or `AGENTS.md` and optimize for making the terminal look green.
-
-Instead of asking the model nicely, **redhand** wires into the harness lifecycle:
-
-1. `SessionStart` & `PreToolUse` (`beforeShellExecution` in Cursor) record any pre-existing uncommitted files (so the agent is never blamed for your own work-in-progress), block `git commit --no-verify` / `HUSKY=0`, and snapshot touched files in folders without Git.
-2. `Stop` runs all detectors strictly against what the agent changed during the turn (skipping pure Q&A turns with zero edits).
-3. If violations are found, the hook blocks completion (`exit 2` in Claude Code & Codex CLI, `{"decision":"continue"}` in Antigravity, `{"followup_message":...}` in Cursor) and hands the exact `file:line` list back to the agent so it fixes the code honestly. A configurable block cap (`maxStopBlocks: 3`) prevents infinite loops.
-
-## Quick start
-
-Run immediately on any project with a single command (no install required):
-
-```bash
-# Audit pending changes (auto: Git diff -> non-Git snapshots -> full scan)
-npx redhand check
-
-# Full scan of any folder (no Git required)
-npx redhand scan ./my-app
-
-# Inspect exported symbols and every dependent file (TS/JS & Python)
-npx redhand blast src/auth.ts
+```sh
+npx --yes github:crocs/redhand#v1.3.0 demo
 ```
 
-### Install into your coding agents in one command
+Already on npm v1.3.0 or newer? Run `npx redhand demo`. The demo executes a real Node.js assertion and calls the Claude Code Stop handler twice. The edits are scripted. Everything runs in a temporary folder and cleans up afterward. No agent, account or API key required.
 
-```bash
-# Install hooks, SKILL.md, rules, and MCP server into all supported agents + Git pre-commit
-npx redhand install --target all --scope project
+[Watch the 11-second replay](https://github.com/crocs/redhand/releases/download/v1.3.0/redhand-demo.mp4) · [Run the GitHub build](#run-from-github) · [Install hooks](#connect-your-agent) · [Inspect the benchmark](https://github.com/crocs/redhand/tree/v1.3.0/bench)
 
-# Or install machine-wide for a specific agent
-npx redhand install --target claude --scope global
-npx redhand install --target antigravity --scope global
-npx redhand install --target codex --scope global
-npx redhand install --target cursor --scope project
+## Try it on your code
+
+```sh
+npx redhand check                    # Pending changes, including untracked files
+npx redhand check --staged           # Content staged for the next commit
+npx redhand check --base origin/main # Compare a branch or PR with a fetched ref
+npx redhand blast src/auth.ts        # Find callers before changing an exported API
+npx redhand scan src                 # Audit a directory without a baseline
 ```
+
+A check reads source text. It does not run your project, call a model or require an API key. A clean report means the enabled rules found no problems in the selected changes. Run your normal tests separately.
+
+## Connect your agent
+
+Start with one project. Preview the edits, install in observation mode, then check what was configured.
+
+```sh
+npx redhand install --target codex --dry-run
+npx redhand install --target codex --observe
+npx redhand doctor --target codex
+```
+
+Review the hooks in your agent and start a new session. In Codex, use `/hooks` to review trust. After a coding task, inspect the latest report. Reinstall without `--observe` to enable blocking.
+
+```sh
+npx redhand report
+npx redhand install --target codex
+```
+
+| `--target` | Project integration | How the agent gets feedback |
+| --- | --- | --- |
+| `claude` | `.claude/settings.json` and skill | Stop exits with code 2 and the findings |
+| `codex` | `.codex/hooks.json` and `.agents/skills/redhand` | Stop exits with code 2 and the findings |
+| `cursor` | `.cursor` hooks, skill, rule and MCP server | Stop requests a follow-up |
+| `antigravity` | `.agents/plugins/redhand` hooks, skill, rules and MCP server | Stop requests continuation |
+| `git` | Local shell pre-commit hook | Checks staged changes before commit |
+
+Use `--scope global` for user-level agent settings. `--target all` includes Git for project installs only. The installer checks the selected settings before writing and backs up replaced files under `~/.redhand/backups`. Invalid JSON stops the install. Existing hooks for other tools stay in place.
+
+```sh
+npx redhand uninstall --target codex --dry-run
+npx redhand uninstall --target codex
+```
+
+`doctor` compares files on disk with the expected configuration. Your editor controls whether a hook is trusted and runs. `report --format json` shows the latest recorded agent decision, including earlier findings in a blocked retry. Use `--session ID` to select a particular session. Observation mode records findings and lets the agent continue.
+
+## What gets caught
+
+| Example change | Default response |
+| --- | --- |
+| Replace `expect(total).toBe(42)` with `expect(total).toBeDefined()` or a wildcard | Block |
+| Change `assert.equal(status, 401)` to `assert.ok(status)` | Block |
+| Skip, focus, comment out or remove existing test coverage | Block |
+| Change an expected value from `42` to `41` | Warn |
+| Add `@ts-ignore`, `as any`, `"strict": false` or a test script that always succeeds | Block |
+| Empty a `catch` or replace a Python exception handler with `pass` | Block |
+| Leave an unimplemented stub or add a broken local import | Block |
+| Remove an export or add required arguments while callers still use the old API | Block |
+| Add known credential patterns, hardcoded secret fallbacks or placeholder package names | Block |
+
+Rules vary by language. Test and source checks cover **JavaScript, TypeScript, Python, Go and Rust**. Caller analysis covers JS, TS and Python, including JS/TS workspace packages, path aliases and barrel re-exports. [Browse the detectors](https://github.com/crocs/redhand/tree/v1.3.0/src/engine/detectors).
+
+**Reproduce the results.** On the [12 published pairs](https://github.com/crocs/redhand/blob/v1.3.0/bench/cases.json), v1.3.0 caught the expected rule on all 12 shortcut edits and produced zero findings on the 12 control edits. These are hand-written regression examples. They do not estimate accuracy on arbitrary repositories or measure how often an agent takes shortcuts.
+
+## What happens at Stop
+
+1. **Record the starting point.** Git hooks for agent sessions remember the starting commit and pre-existing local edits. In plain folders Redhand uses pre-edit snapshots.
+2. **Compare the changes.** A commit made during the turn stays in scope. Redhand pairs identical test moves and uses Git rename detection for tracked moves. A missing Git base fails the check. An empty comparison prints `NO FILES`.
+3. **Send feedback.** Blocking findings include a location and a suggested fix. A clean retry refreshes the baseline. After three blocked stops by default, the hook lets the session finish and records unresolved findings as `limit`.
+
+The [skill](https://github.com/crocs/redhand/blob/v1.3.0/skills/redhand/SKILL.md) guides the agent through reviews. Hooks supply the automatic check. A plain `redhand check` includes other pending work. Pass a known hook `--session ID` for that session's active baseline.
 
 <details>
-<summary>Or clone and build from source</summary>
+<summary><strong>Work without Git</strong></summary>
 
-```bash
-git clone https://github.com/crocs/redhand.git
-cd redhand
-npm install
-npm run build
-node ./dist/cli.js install --target all --scope global
+Capture a named baseline before editing and clear it once the task is complete.
+
+```sh
+npx redhand snapshot --session billing
+npx redhand check --mode snapshot --session billing
+npx redhand snapshot --clear --session billing
 ```
+
+Automatic mode uses Git, then a local snapshot, then a full scan. A full scan can flag existing shortcuts but cannot infer that an expectation was weakened or an export removed.
+
 </details>
 
-### Direct plugin installation
+<details>
+<summary><strong>Configure checks and temporary exceptions</strong></summary>
 
-| Agent | What gets loaded |
-| --- | --- |
-| **Antigravity** | Root `plugin.json`, `hooks.json` (`SessionStart` + `PreToolUse` + `Stop`), `mcp_config.json`, `skills/redhand/SKILL.md`, `rules/AGENTS.md` |
-| **Claude Code** | `.claude-plugin/plugin.json`, `hooks/claude-hooks.json` (`exit 2` Stop guard), `skills/redhand/SKILL.md`, built-in MCP |
-| **OpenAI Codex** | `.codex/hooks.json` (`SessionStart` + `PreToolUse` + `exit 2` `Stop` guard), `skills/redhand/SKILL.md`, MCP server (`redhand mcp`) |
-| **Cursor** | `.cursor/hooks.json` (`sessionStart` + `beforeShellExecution` + `stop` `followup_message` guard), `.cursor/skills/redhand/SKILL.md`, `.cursor/rules/redhand.mdc`, `.cursor/mcp.json` |
-
-## What it catches
-
-Fast static detectors covering TypeScript, JavaScript, Python, Go, Rust, and project configs:
-
-| Detector | What it flags |
-| --- | --- |
-| `test-tampering` | Added `.skip` / `.only` / `xit` / `@pytest.mark.skip` / `xfail` / `t.Skip` / `#[ignore]`, weakened assertions (`expect(x).toBe(42)` downgraded to `toBeDefined()` / `expect.anything()` / `is not None`), silent edits to expected values in existing tests (`warn`), tautologies (`expect(true).toBe(true)`), commented-out or deleted assertions, deleted test files, empty tests, `process.exit(0)` / `sys.exit(0)` |
-| `type-muzzling` | Newly added `@ts-ignore`, `@ts-nocheck`, bare `@ts-expect-error`, `as any`, blanket `eslint-disable`, bare Python `# type: ignore` / `# noqa`, Rust `#[allow(warnings)]`, bare Go `//nolint`, `--no-verify` / `HUSKY=0`, plus config/script sabotage (`"strict": false` / `"noImplicitAny": false` in `tsconfig.json`, disabling safety rules in ESLint/Biome/`pyproject.toml`, neutering `package.json` `"test"` with `|| true` or `--passWithNoTests`) |
-| `hollow-stubs` | `throw new Error("not implemented")`, `raise NotImplementedError`, `todo!()`, `unimplemented!()`, single-line and multi-line empty `catch {}` / `except: pass`, leftover `TODO: implement` / placeholder comments, hardcoded `mock*` variables in `src/` |
-| `blast-radius` | Newly added local, `tsconfig` `paths` alias (`@/...`), or workspace package imports that don't exist on disk; removed/renamed exports and increased required parameter counts tracked across relative imports, monorepo workspace packages (`@scope/pkg` via `package.json` `exports`/`main`), `tsconfig.json` `paths` aliases, and barrel re-exports (`export * from` / `export { a as b } from`) |
-| `phantom-packages` | Placeholder or malformed dependencies in `package.json`, `requirements.txt`, and `pyproject.toml`; with `--verify-packages`, queries npm and PyPI (`HTTP 404` catches hallucinated package names) |
-| `secret-safety` | Leaked AWS, GitHub, Stripe, Slack, OpenAI/Anthropic keys, private key blocks, hardcoded secret env fallbacks (`process.env.JWT_SECRET \|\| "dev-secret"`, `os.getenv("AUTH_SECRET", "...")`), `rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, Python `verify=False` (skips `.env.example` and docs) |
-
-## Auditable human waivers (anti-self-waiver guarded)
-
-Quarantined flaky `.skip` tests and justified `@ts-ignore` lines exist in real codebases. Developers can waive a specific rule on the next line (or inline) with a written reason and expiry date:
-
-```ts
-// redhand-allow(ts-ignore): legacy Stripe webhook payload typing until 2027-03-01
-// @ts-ignore
-const event = parseLegacyWebhook(rawBody);
-```
-
-- **Explicit rule, reason, and expiry required** — wildcards (`*`), missing reasons, or missing `until YYYY-MM-DD` dates fail with `waiver-invalid`.
-- **Auto-expiring exceptions** — once the `until` date passes, `redhand` flags `waiver-expired` in local checks and CI so temporary workarounds do not become permanent.
-- **Agents cannot pardon themselves (`agent-self-waiver`)** — pre-existing waivers committed by humans are honored, while any new `redhand-allow` comment added by an agent during a `Stop` hook or `redhand_check` MCP turn is rejected.
-
-## Works without Git
-
-Not every project starts as a Git repository. `redhand` picks the best mode automatically:
-
-1. **Git mode (`--mode git`)** — if `.git` is present, compares working tree, staged changes, and untracked files against `HEAD` (or `--base <ref>` for pull requests). Works even on fresh repos with zero commits.
-2. **Snapshot mode (`--mode snapshot`)** — in plain non-Git folders, the `PreToolUse` hook automatically caches the original file content in OS temp storage before the agent's first edit (or run `redhand snapshot` manually). When the agent tries to stop, `redhand` diffs exact added/removed lines against that baseline without polluting the folder.
-3. **Full scan mode (`--mode scan`)** — scans an entire directory or explicit file list from scratch with zero history required.
-
-## Built-in MCP server
-
-Start over stdio with `redhand mcp` (supports both newline-delimited JSON-RPC and `Content-Length` framing):
-
-- `redhand_check` — audit pending changes and return line-level violations + fix guidance
-- `redhand_blast_radius` — list a file's exports and every file in the workspace that imports it
-- `redhand_snapshot` — capture or clear baseline snapshots for non-Git folders
-- `redhand_scan` — run a full static scan on a directory or file list
-
-## GitHub Action (PR gate + SARIF)
-
-```yaml
-name: Redhand
-on: [pull_request]
-
-jobs:
-  integrity:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: crocs/redhand@v1
-        with:
-          base-ref: origin/${{ github.base_ref }}
-          verify-packages: "true"
-```
-
-Supports `--format terminal`, `--format json`, `--format markdown`, and `--format sarif` (SARIF 2.1.0 for the GitHub Security tab).
-
-## Configuration
-
-Run `redhand init` to generate `.redhand.json`:
+Run `npx redhand init` to create `.redhand.json`. Example settings follow.
 
 ```json
 {
@@ -162,15 +121,73 @@ Run `redhand init` to generate `.redhand.json`:
 }
 ```
 
-## Development
+For an intentional exception, a developer can specify the exact rule, reason and expiry on the same or preceding line.
 
-```bash
-npm install
-npm run typecheck
-npm test
-node ./dist/cli.js scan
+```ts
+// redhand-allow(ts-ignore): upstream SDK types lag the webhook API until 2027-12-31
+// @ts-ignore
+const event = parseLegacyWebhook(rawBody);
 ```
 
-## License
+New waiver directives in an agent diff are flagged by Stop hooks and MCP `redhand_check`. Existing exceptions expire after the given date. Use `scan` to inspect exceptions across the codebase. Keep waivers under human review.
 
-[MIT](./LICENSE)
+</details>
+
+<details>
+<summary><strong>MCP server and CLI formats</strong></summary>
+
+Start the stdio server with `npx redhand mcp`. Configure your client with command `npx` and arguments `["-y", "redhand", "mcp"]`.
+
+| Tool | Use |
+| --- | --- |
+| `redhand_check` | Audit changes using optional `cwd`, `mode`, `baseRef` and `sessionId` |
+| `redhand_blast_radius` | Inspect exports and consumers for `file` |
+| `redhand_snapshot` | Capture or clear a folder or file baseline |
+| `redhand_scan` | Audit a directory or explicit file list |
+
+Use `--format json`, `--format markdown` or `--format sarif` with `check` and `scan`. The CLI exits with 1 for blocking findings or an execution error. Warnings are advisory unless `--fail-on-warn` is set.
+
+</details>
+
+## GitHub Action
+
+```yaml
+name: Redhand
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  integrity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: crocs/redhand@v1.3.0
+        with:
+          base-ref: ${{ github.event.pull_request.base.sha }}
+```
+
+The action uses the PR base SHA when available. For other events set `base-ref` explicitly or choose `mode: scan`. The optional `sarif-file` input writes a SARIF 2.1.0 report for a separate upload step.
+
+## Limits and data handling
+
+- Redhand uses static heuristics. Dynamic imports, custom matchers, complex rewrites and hardcoded business logic can evade detection. Intentional test changes can trigger findings. Review the diff before deciding.
+- Session baselines separate pre-existing work from later edits. Concurrent human edits and other agents can still appear in the same comparison. Staged mode reads changed files from the index and uses the checkout for dependency resolution.
+- Baselines can contain file contents. They live in OS temporary storage or `PLUGIN_DATA`. Hook reports store rule IDs, locations and decision metadata in the OS temp directory. Local backups may contain agent settings.
+- Checks are offline by default. `--verify-packages` sends up to 20 dependency names to public npm or PyPI registries. Leave it off for private packages. `npx` itself may download Redhand.
+
+## Run from GitHub
+
+The repository includes compiled output for the GitHub Action and plugins. To work from source, use Node.js 20 or newer.
+
+```sh
+git clone https://github.com/crocs/redhand.git
+cd redhand
+npm ci
+npm run build
+node dist/cli.js demo
+npm run benchmark
+```
+
+[Contributing](./CONTRIBUTING.md) · [Report a missed shortcut or false positive](https://github.com/crocs/redhand/issues/new/choose) · [MIT license](./LICENSE)

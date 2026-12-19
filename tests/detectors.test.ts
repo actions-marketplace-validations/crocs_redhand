@@ -58,6 +58,23 @@ describe("diffLines", () => {
 });
 
 describe("detectTestTampering", () => {
+  it("keeps literal values, ignores fixtures and compares a multiline matcher in context", () => {
+    const after = [
+      'expect("hello").toBe("world");',
+      'const fixture = "expect(true).toBe(true)";',
+      "expect(",
+      "  getStatus(),",
+      ").toBeDefined();",
+    ].join("\n");
+    const before = after.replace(".toBeDefined()", ".toBe(401)");
+    const findings = detectTestTampering(makeChange("auth.test.ts", after, before));
+    assert.deepEqual(findings.map(f => [f.rule, f.line]), [["test-assertion-weakened", 5]]);
+    const scan = detectTestTampering(makeChange("auth.test.ts", after));
+    assert.equal(scan.length, 0);
+    const same = detectTestTampering(makeChange("auth.test.ts", 'expect("ok").toBe("ok");'));
+    assert.ok(same.some(f => f.rule === "test-tautology"));
+  });
+
   it("catches .skip, tautologies, commented assertions, and removed assertions", () => {
     const before = [
       'import { expect, it } from "vitest";',

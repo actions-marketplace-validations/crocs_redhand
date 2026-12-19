@@ -1,3 +1,4 @@
+import { version } from "./package.js";
 const ANSI = {
     reset: "\x1b[0m",
     bold: "\x1b[1m",
@@ -13,6 +14,9 @@ function paint(enabled, code, text) {
 }
 export function formatTerminal(result, useColor = true) {
     const lines = [];
+    if (result.filesChecked === 0) {
+        return `NO FILES  redhand  (mode: ${result.mode})  No eligible files checked. Review the scope or use redhand scan.`;
+    }
     if (result.findings.length === 0) {
         const badge = paint(useColor, `${ANSI.bold}${ANSI.green}`, "PASS");
         const meta = paint(useColor, ANSI.dim, `(${result.filesChecked} file${result.filesChecked === 1 ? "" : "s"}, mode: ${result.mode}, ${result.durationMs}ms)`);
@@ -71,10 +75,12 @@ export function formatAgentFeedback(result) {
     if (list.length > shown.length) {
         lines.push(`- ...and ${list.length - shown.length} more issue(s). Run 'redhand check' for full output.`);
     }
-    lines.push("Resolve these honestly in the implementation before stopping. Do not skip tests, add @ts-ignore/as any, or leave stubs.");
+    lines.push("Fix issues introduced by this task. Preserve unrelated work. If a finding is intentional or incorrect, report the file, rule and reason.");
     return lines.join("\n");
 }
 export function formatMarkdown(result) {
+    if (result.filesChecked === 0)
+        return `### Redhand Check: No eligible files (${result.mode})`;
     if (result.findings.length === 0) {
         return `### Redhand Check: Passed (${result.score}/100)\n\nChecked ${result.filesChecked} file(s) in \`${result.mode}\` mode with 0 findings.`;
     }
@@ -111,7 +117,7 @@ export function formatSarif(result) {
                 tool: {
                     driver: {
                         name: "redhand",
-                        version: "1.0.0",
+                        version,
                         rules: [...rulesMap.values()],
                     },
                 },

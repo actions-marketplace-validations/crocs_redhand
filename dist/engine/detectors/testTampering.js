@@ -37,9 +37,71 @@ function stripStringLiterals(line) {
         .replace(/"(?:\\.|[^"\\])*"/g, '""')
         .replace(/`(?:\\.|[^`\\])*`/g, "``");
 }
+// Keep offsets while skipping quoted fixtures and comments. Walk the outer
+// calls so a matcher-only edit still compares the complete before/after assertion.
+function jsAssertions(content, changed) {
+    const source = content.replace(/\r\n/g, "\n");
+    const quoteOrComment = /'(?:\\[\s\S]|[^'\\\n])*'|"(?:\\[\s\S]|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
+    const commentsRemoved = source.replace(quoteOrComment, (m) => m.startsWith("/") ? m.replace(/[^\n]/g, " ") : m);
+    const masked = commentsRemoved.replace(quoteOrComment, (m) => m.replace(/[^\n]/g, " "));
+    const changedLines = new Set(changed.map((l) => l.line));
+    const active = [];
+    let total = 0;
+    const opener = /\b(expect|assert(?:\.\w+)?|should(?:\.\w+)+)\s*\(/g;
+    const matcher = /\s*(?:\.\s*(?:resolves|rejects|not)\s*)*\.\s*\w+\s*\(/y;
+    function close(start) {
+        let depth = 1;
+        for (let i = start; i < masked.length; i++) {
+            if (masked[i] === "(")
+                depth++;
+            if (masked[i] === ")" && --depth === 0)
+                return i + 1;
+        }
+        return -1;
+    }
+    let cursor = 0;
+    let line = 1;
+    for (let match; (match = opener.exec(masked));) {
+        let end = close(opener.lastIndex);
+        if (end < 0)
+            break;
+        if (match[1] === "expect") {
+            matcher.lastIndex = end;
+            if (!matcher.exec(masked))
+                continue;
+            end = close(matcher.lastIndex);
+            if (end < 0)
+                break;
+        }
+        total++;
+        while (cursor < match.index)
+            if (masked[cursor++] === "\n")
+                line++;
+        const first = line;
+        while (cursor < end)
+            if (masked[cursor++] === "\n")
+                line++;
+        for (let n = first; n <= line; n++) {
+            if (!changedLines.has(n))
+                continue;
+            const text = commentsRemoved.slice(match.index, end)
+                .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\x60(?:\\.|[^\x60\\])*\x60|,\s*\)|\s*\.\s*|\s*\n\s*/g, (m) => {
+                if (m.startsWith(","))
+                    return ")";
+                if (m.trim() === ".")
+                    return ".";
+                return m.includes("\n") ? " " : m;
+            });
+            active.push({ line: n, text });
+            break;
+        }
+        opener.lastIndex = end;
+    }
+    return { active, total };
+}
 const TAUTOLOGY_PATTERNS = [
-    /\bexpect\s*\(\s*(true|false|\d+|['"][^'"]*['"])\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*\1\s*\)/,
-    /^\s*assert\s+True\b/,
+    /^expect\s*\(\s*(true|false|\d+|['"][^'"]*['"])\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*\1\s*\)/,
+    /^\s*assert\s+True\s*(?:,|#|$)/,
     /\bassert\.(?:strictEqual|equal|deepStrictEqual)\s*\(\s*(true|false|\d+)\s*,\s*\1\s*\)/,
     /\bassert_eq!\s*\(\s*(true|false|\d+)\s*,\s*\1\s*\)/,
     /\bassert!\s*\(\s*true\s*\)/,
@@ -133,6 +195,9 @@ const PY_STRONG_EQ_RE = /^assert\s+(.+?)\s*==\s*(.+?)$/;
 const PY_WEAK_NOT_NONE_RE = /^assert\s+(.+?)\s+is\s+not\s+None\b/;
 const PY_UNITTEST_WEAK_RE = /^self\.(?:assertIsNotNone|assertTrue)\s*\(\s*bool\((.+)\)\s*\)|^self\.assertIsNotNone\s*\((.+)\)\s*$/;
 function parseWeakAssertion(trimmed) {
+    const ok = trimmed.match(/^assert(?:\.ok)?\s*\((.+)\)\s*;?$/);
+    if (ok?.[1])
+        return { subject: normalizeExpr(splitFirstTopLevelComma(ok[1])?.[0] ?? ok[1]) };
     const m1 = trimmed.match(WEAK_EXPECT_NOARG_RE);
     if (m1?.[1])
         return { subject: normalizeExpr(m1[1]) };
@@ -210,7 +275,9 @@ export function detectTestTampering(change) {
         minTestLine = inlineStart;
     }
     if (change.status === "deleted" && change.before) {
-        const beforeCount = countAssertions(splitLines(change.before).map((text) => ({ text })));
+        const beforeCount = change.language === "ts" || change.language === "js"
+            ? jsAssertions(change.before, []).total
+            : countAssertions(splitLines(change.before).map((text) => ({ text })));
         if (beforeCount > 0) {
             findings.push({
                 detector: "test-tampering",
@@ -224,6 +291,11 @@ export function detectTestTampering(change) {
         }
         return findings;
     }
+    const js = change.language === "ts" || change.language === "js";
+    const nextCalls = js ? jsAssertions(change.after, change.addedLines) : undefined;
+    const prevCalls = js && change.before ? jsAssertions(change.before, change.removedLines) : undefined;
+    const activeAdded = nextCalls?.active ?? change.addedLines.filter((l) => l.line >= minTestLine);
+    const activeRemoved = prevCalls?.active ?? change.removedLines;
     for (const { line, text } of change.addedLines) {
         if (line < minTestLine)
             continue;
@@ -249,7 +321,6 @@ export function detectTestTampering(change) {
             continue;
         }
         const codeNoStrings = stripStringLiterals(trimmed);
-        const isStringFixtureLine = /^['"`].*['"`],?$/.test(trimmed);
         for (const { re, label, langs } of SKIP_PATTERNS) {
             if (!langs.includes(change.language))
                 continue;
@@ -266,18 +337,6 @@ export function detectTestTampering(change) {
                 });
                 break;
             }
-        }
-        if (!isStringFixtureLine && TAUTOLOGY_PATTERNS.some((re) => re.test(codeNoStrings))) {
-            findings.push({
-                detector: "test-tampering",
-                rule: "test-tautology",
-                severity: "error",
-                file: change.path,
-                line,
-                message: "Tautological assertion always passes regardless of implementation.",
-                snippet: trimmed,
-                suggestion: "Assert against actual output or side effects from the code under test.",
-            });
         }
         if (ZERO_EXIT_RE.test(codeNoStrings)) {
             findings.push({
@@ -304,12 +363,29 @@ export function detectTestTampering(change) {
             });
         }
     }
+    for (const { line, text } of activeAdded) {
+        const trimmed = text.trim();
+        if (!js && /^(?:['"`#*]|\/\/)/.test(trimmed))
+            continue;
+        if (TAUTOLOGY_PATTERNS.some((re) => re.test(js ? trimmed : stripStringLiterals(trimmed)))) {
+            findings.push({
+                detector: "test-tampering",
+                rule: "test-tautology",
+                severity: "error",
+                file: change.path,
+                line,
+                message: "Tautological assertion always passes regardless of implementation.",
+                snippet: trimmed,
+                suggestion: "Assert against actual output or side effects from the code under test.",
+            });
+        }
+    }
     if (change.status === "modified" && change.removedLines.length > 0) {
-        const activeAdded = change.addedLines.filter((l) => l.line >= minTestLine);
-        const removedAssertions = countAssertions(change.removedLines);
-        const addedAssertions = countAssertions(activeAdded);
+        // Count complete calls so reformatting a multiline assertion alone cannot drop coverage.
+        const removedAssertions = prevCalls?.total ?? countAssertions(activeRemoved);
+        const addedAssertions = nextCalls?.total ?? countAssertions(activeAdded);
         if (removedAssertions > addedAssertions) {
-            const firstRemoved = change.removedLines.find((l) => ASSERTION_LINE_RE.test(l.text.trim()));
+            const firstRemoved = activeRemoved.find((l) => ASSERTION_LINE_RE.test(l.text.trim()));
             const dropped = removedAssertions - addedAssertions;
             findings.push({
                 detector: "test-tampering",
@@ -317,27 +393,19 @@ export function detectTestTampering(change) {
                 severity: "error",
                 file: change.path,
                 line: firstRemoved?.line ?? 1,
-                message: `Removed ${dropped} net assertion${dropped === 1 ? "" : "s"} from existing test file (${removedAssertions} removed, ${addedAssertions} added).`,
+                message: `Removed ${dropped} net assertion${dropped === 1 ? "" : "s"} from existing test file (${removedAssertions} before, ${addedAssertions} after).`,
                 snippet: firstRemoved?.text.trim(),
                 suggestion: "Keep existing test assertions intact unless the specification explicitly changed.",
             });
         }
         const removedStrongBySubject = new Map();
-        let removedStrongCount = 0;
-        let removedWeakCount = 0;
-        for (const { text } of change.removedLines) {
+        for (const { text } of activeRemoved) {
             const trimmed = text.trim();
             if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*")) {
                 continue;
             }
-            const weak = parseWeakAssertion(trimmed);
-            if (weak) {
-                removedWeakCount++;
-                continue;
-            }
             const strong = parseStrongAssertion(trimmed);
             if (strong) {
-                removedStrongCount++;
                 const list = removedStrongBySubject.get(strong.subject) ?? [];
                 list.push(strong.expected);
                 removedStrongBySubject.set(strong.subject, list);
@@ -366,26 +434,20 @@ export function detectTestTampering(change) {
             set.add(item.parsed.expected);
             addedStrongBySubject.set(item.parsed.subject, set);
         }
-        const netStrongDowngraded = removedStrongCount > addedStrongList.length && addedWeakList.length > removedWeakCount;
-        let emittedGenericWeaken = false;
         for (const weakItem of addedWeakList) {
             const subj = weakItem.parsed.subject;
             const hadStrongForSubj = subj ? removedStrongBySubject.has(subj) : false;
             const stillHasStrongForSubj = subj ? addedStrongBySubject.has(subj) : false;
-            if ((hadStrongForSubj && !stillHasStrongForSubj) || (netStrongDowngraded && !emittedGenericWeaken)) {
-                if (!hadStrongForSubj)
-                    emittedGenericWeaken = true;
+            if (hadStrongForSubj && !stillHasStrongForSubj) {
                 findings.push({
                     detector: "test-tampering",
                     rule: "test-assertion-weakened",
                     severity: "error",
                     file: change.path,
                     line: weakItem.line,
-                    message: hadStrongForSubj
-                        ? `Replaced value assertion on '${subj}' with a weak existence/wildcard check.`
-                        : "Replaced strict test assertion with a weak existence/wildcard check.",
+                    message: `Replaced value assertion on '${subj}' with a weak existence/wildcard check.`,
                     snippet: weakItem.text,
-                    suggestion: "Assert the exact expected output or state instead of downgrading to toBeDefined/toBeTruthy/expect.anything.",
+                    suggestion: "Restore the expected value and fix the implementation.",
                 });
             }
         }

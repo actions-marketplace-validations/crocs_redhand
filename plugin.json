@@ -1,8 +1,8 @@
 {
   "name": "redhand",
   "displayName": "Redhand",
-  "version": "1.2.0",
-  "description": "Anti-cheat guard for AI coding agents: catches test tampering, @ts-ignore/as any muzzling, hollow stubs, swallowed errors, broken callers, and hallucinated packages before the turn ends.",
+  "version": "1.3.0",
+  "description": "Review coding agent diffs locally for weakened tests, hidden errors, unfinished stubs and broken callers before the turn ends.",
   "repository": "https://github.com/crocs/redhand",
   "homepage": "https://github.com/crocs/redhand",
   "logo": "assets/logo.jpg",

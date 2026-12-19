@@ -5,7 +5,7 @@ Bug reports, false-positive fixes, and language detector improvements are welcom
 ## Setup
 
 ```bash
-npm install
+npm ci
 npm run typecheck
 npm test
 ```
@@ -19,3 +19,5 @@ npm test
 ```bash
 npm test && node ./dist/cli.js scan
 ```
+
+For a detector change, add a representative pair to the [benchmark](./bench/README.md) when possible. Run `npm run benchmark` against the rebuilt engine. Commit the updated `dist/` files with the source so the GitHub Action uses the same code.

@@ -1,23 +1,29 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import { version as VERSION } from "./package.js";
+import { printDemo } from "./demo.js";
+import { readReport, formatReport } from "./hooks/report.js";
 import { DEFAULT_CONFIG, loadConfig } from "./config.js";
 import { analyzeBlastRadius } from "./engine/detectors/blastRadius.js";
 import { runCheck } from "./engine/runner.js";
-import { captureFolderBaseline, clearSnapshots } from "./engine/workspace.js";
+import { captureFolderBaseline, clearSnapshots, detectGitRoot } from "./engine/workspace.js";
 import { formatMarkdown, formatSarif, formatTerminal } from "./format.js";
 import { runHookFromStdin } from "./hooks/handler.js";
-import { runInstall } from "./installer/setup.js";
+import { runInstall, doctor } from "./installer/setup.js";
 import { startMcpServer } from "./mcp/server.js";
-const VERSION = "1.2.0";
 const HELP = `redhand v${VERSION} — catch AI coding agents cutting corners before they claim "Done"
 
 Usage:
+  redhand demo                     Replay a real Stop hook in a temporary project
   redhand [check] [dir] [options]   Verify changes (auto: Git -> snapshot -> full scan)
   redhand scan [path...] [options]  Scan an entire folder or specific files (no Git needed)
   redhand blast <file>              Show exported symbols and every dependent file
   redhand snapshot [dir] [--clear]  Capture or clear baseline snapshot for a non-Git folder
   redhand install [options]         Install hooks, skills, and MCP config into your agents
+  redhand doctor [options]          Inspect installed hook and skill configuration
+  redhand report [dir]              Show the last hook result (--session <id> optional)
+  redhand uninstall [options]       Remove Redhand entries from agent settings or Git
   redhand init                      Create a starter .redhand.json config file
   redhand hook [--platform ...]     Lifecycle hook entrypoint (reads JSON on stdin)
   redhand mcp                       Start the built-in STDIO MCP server
@@ -25,16 +31,24 @@ Usage:
 Options:
   --mode <auto|git|snapshot|scan>   Override workspace diff mode
   --base <ref>                      Git base ref for PR/branch checks (e.g. origin/main)
+  --staged                         Check the Git index for a pre-commit hook
+  --session <id>                   Use a named snapshot, Git hook baseline or report
   --format <terminal|json|sarif|md> Output format (default: terminal)
   --verify-packages                 Check newly added npm/PyPI packages against registries
   --fail-on-warn                    Exit non-zero on warnings as well as errors
   --no-color                        Disable ANSI colors
   --target <all|antigravity|claude|codex|cursor|git>
   --scope <project|global>          Install scope (default: project)
+  --dry-run                        Preview install or uninstall without writing
+  --observe                        Record hook findings without blocking the agent
   -v, --version                     Print version
   -h, --help                        Show help
 `;
 const KNOWN_COMMANDS = new Set([
+    "demo",
+    "doctor",
+    "report",
+    "uninstall",
     "check",
     "scan",
     "blast",
@@ -52,6 +66,9 @@ const BOOL_FLAGS = new Set([
     "fail-on-warn",
     "no-color",
     "clear",
+    "staged",
+    "dry-run",
+    "observe",
 ]);
 const VALID_MODES = new Set(["auto", "git", "snapshot", "scan"]);
 const VALID_FORMATS = new Set(["terminal", "json", "sarif", "md", "markdown"]);
@@ -147,10 +164,35 @@ async function main() {
         process.stdout.write(HELP);
         return;
     }
+    const useColor = !boolFlag(flags, "no-color") && !process.env.NO_COLOR && Boolean(process.stdout.isTTY);
+    const observe = boolFlag(flags, "observe");
+    const dryRun = boolFlag(flags, "dry-run");
+    const json = stringFlag(flags, "format") === "json";
+    if (dryRun && command !== "install" && command !== "uninstall")
+        failCli("Use --dry-run with install or uninstall.");
+    if (observe && !["install", "hook", "check"].includes(command))
+        failCli("--observe requires install, hook or check.");
+    if (["install", "uninstall", "doctor", "demo"].includes(command) && positionals.length) {
+        failCli(`Unexpected argument '${positionals[0]}'. Use --target for integrations.`);
+    }
+    if (["report", "doctor", "demo"].includes(command) && !["terminal", "json"].includes(stringFlag(flags, "format") ?? "terminal")) {
+        failCli(`${command} supports --format terminal or json.`);
+    }
+    if (command === "demo") {
+        await printDemo(useColor, json);
+        return;
+    }
+    if (command === "report") {
+        const dir = path.resolve(positionals[0] ?? process.cwd());
+        const report = readReport(detectGitRoot(dir) ?? dir, stringFlag(flags, "session"));
+        process.stdout.write((json ? JSON.stringify(report ?? null, null, 2)
+            : report ? formatReport(report) : "No hook report for this workspace yet.") + "\n");
+        return;
+    }
     if (command === "hook") {
         const platform = stringFlag(flags, "platform") ?? "auto";
         validateChoice("platform", platform, VALID_PLATFORMS);
-        await runHookFromStdin(platform);
+        await runHookFromStdin(platform, observe);
         return;
     }
     if (command === "mcp") {
@@ -216,19 +258,31 @@ async function main() {
         }
         return;
     }
-    if (command === "install") {
+    if (["install", "uninstall", "doctor"].includes(command)) {
         const target = stringFlag(flags, "target") ?? "all";
         const scope = stringFlag(flags, "scope") ?? "project";
         validateChoice("target", target, VALID_TARGETS);
         validateChoice("scope", scope, VALID_SCOPES);
-        const actions = runInstall({
-            cwd: process.cwd(),
-            target: target,
-            scope: scope,
-        });
+        if (target === "git" && scope === "global")
+            failCli("Git hooks require --scope project.");
+        const options = { cwd: process.cwd(), target: target, scope: scope };
+        if (command === "doctor") {
+            const result = doctor(options);
+            const lines = result.diagnostics.map(d => `${d.target.padEnd(13)}${d.status}${d.mode ? " (" + d.mode + ")" : ""}   ${d.reason ?? d.file}`);
+            lines.push("Configuration only. Review hook trust and permissions in your agent.");
+            process.stdout.write((json ? JSON.stringify(result, null, 2) : lines.join("\n")) + "\n");
+            if (!result.diagnostics.some(d => d.status === "configured") ||
+                result.diagnostics.some(d => ["invalid", "needs-update"].includes(d.status)))
+                process.exitCode = 1;
+            return;
+        }
+        const actions = runInstall({ ...options, dryRun, observe, uninstall: command === "uninstall" });
+        if (json) {
+            process.stdout.write(JSON.stringify(actions, null, 2) + "\n");
+            return;
+        }
         for (const a of actions) {
-            const tag = a.status === "installed" ? "[ok]" : "[skip]";
-            process.stdout.write(`${tag} ${a.target.padEnd(12)} ${a.path}\n`);
+            process.stdout.write(`[${a.status}] ${a.target.padEnd(12)} ${a.path}\n`);
             if (a.note)
                 process.stdout.write(`     ${a.note}\n`);
         }
@@ -274,11 +328,12 @@ async function main() {
         mode: rawMode,
         baseRef: stringFlag(flags, "base"),
         sessionId: stringFlag(flags, "session"),
-        verifyPackages: boolFlag(flags, "verify-packages") ? true : undefined,
+        gitSessionScoped: flags.has("session"),
+        staged: boolFlag(flags, "staged"),
+        verifyPackages: flags.has("verify-packages") ? boolFlag(flags, "verify-packages") : undefined,
         failOnWarn: boolFlag(flags, "fail-on-warn") ? true : undefined,
         files: explicitFiles,
     });
-    const useColor = !boolFlag(flags, "no-color") && !process.env.NO_COLOR && process.stdout.isTTY;
     if (fmt === "json") {
         process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     }
@@ -291,7 +346,7 @@ async function main() {
     else {
         process.stdout.write(`${formatTerminal(result, Boolean(useColor))}\n`);
     }
-    if (!result.passed) {
+    if (!result.passed && !observe) {
         process.exitCode = 1;
     }
 }

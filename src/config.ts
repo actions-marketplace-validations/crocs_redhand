@@ -99,8 +99,7 @@ export function isIgnoredPath(relPath: string, ignoreList: string[]): boolean {
         "^" +
         pattern
           .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-          .replace(/\*\*/g, ".*")
-          .replace(/\*/g, "[^/]*") +
+          .replace(/\*\*\/|\*\*|\*/g, (m) => m === "**/" ? "(?:.*/)?" : m === "**" ? ".*" : "[^/]*") +
         "$";
       if (new RegExp(regexStr).test(norm) || new RegExp(regexStr).test(base)) {
         return true;

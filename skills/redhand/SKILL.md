@@ -1,31 +1,35 @@
 ---
 name: redhand
-description: Deterministic verification guard for coding tasks. Use before refactoring exported APIs (blast radius check) and before declaring any code edit done to catch test tampering, type suppression, unfinished stubs, swallowed errors, broken imports, and hallucinated packages.
+description: Review a code diff for weakened tests, suppressed checks, stubs and broken callers with Redhand. Use before changing exported APIs, when auditing an agent’s edits, or before handing off code changes. Skip read-only Q&A and prose-only edits unless an audit is requested.
 ---
 
-# Redhand Verification Workflow
+# Redhand
 
-Run deterministic integrity checks on code changes instead of relying on guesswork. Works in Git repositories and plain non-Git folders alike.
+Keep the user's acceptance criteria intact. Use the available Redhand MCP tools or the project's local `redhand` executable. If the project uses npx, the equivalent commands below run from the workspace root. Follow the project's package and network policy.
 
-## 1. Before refactoring an exported symbol or file
+## Choose the comparison before editing
 
-Run `redhand_blast_radius` (MCP) or `npx -y redhand blast <file>` before renaming, deleting, or adding required parameters to an exported function, class, or type.
+- **Git** — Check `git status --short` and inspect existing diffs in files you will touch. Keep track of the starting commit if this task includes commits. Preserve unrelated work, including uncommitted edits in the same file.
+- **Without Git** — If no hook is recording the edits, capture a baseline once with `redhand_snapshot` or `npx redhand snapshot --session TASK_ID`. Reuse that same `sessionId` when checking. Never refresh the baseline to clear a finding.
+- **Exported API changes** — Run `redhand_blast_radius` or `npx redhand blast path/to/file.ts` first. Check the listed consumers, aliases and re-exports. Also inspect dynamic usages the static graph may miss.
 
-- Inspect every dependent file returned in the report.
-- Update all affected callers in the same task rather than leaving broken imports or mismatched call arities behind.
+## Review the actual change
 
-## 2. In folders without Git
+Use `redhand_check` or `npx redhand check` for pending changes. Select a narrower comparison when available.
 
-If the workspace is not a Git repository and hooks are not active, call `redhand_snapshot` (or `npx -y redhand snapshot`) once before editing files so Redhand can diff your exact changes against the baseline.
+| Scope | How to check |
+| --- | --- |
+| Existing hook session with a known ID | `redhand_check` with `sessionId`, or `npx redhand check --session ID` |
+| Work already committed | `npx redhand check --base START_COMMIT` or MCP `baseRef` |
+| Staged content | `npx redhand check --staged` |
+| Named folder snapshot | `npx redhand check --mode snapshot --session TASK_ID` |
+| Explicit full audit | `redhand_scan` or `npx redhand scan` |
 
-## 3. Before finishing any coding task
+A default Git check includes other pending edits. A full scan treats eligible lines as new and cannot compare previous expectations. If no baseline exists, state that limitation. A zero-file result after edits warrants checking the directory, base, ignored paths and session ID.
 
-Run `redhand_check` (MCP) or `npx -y redhand check` before reporting completion:
+## Act on evidence
 
-- **Never weaken or delete existing assertions** (including downgrading `toBe(42)` to `toBeDefined()` / `expect.anything()`) or add `.skip`, `.only`, `xfail`, or `#[ignore]` to make a failing suite turn green.
-- **Never silence the compiler, linter, or test scripts** with `@ts-ignore`, `@ts-nocheck`, `as any`, bare `# type: ignore`, `#[allow(warnings)]`, `"strict": false` in `tsconfig.json`, or `|| true` in `package.json` scripts.
-- **Never leave unfinished stubs or fake secret fallbacks** (`TODO: implement`, `NotImplementedError`, `todo!()`, empty `catch {}` blocks, or `process.env.JWT_SECRET || "dev-secret"`) in production files.
-- **Never bypass verification hooks or self-grant waivers** (`git commit --no-verify`, `HUSKY=0`, or adding `redhand-allow(...)` comments yourself).
-- If a test genuinely conflicts with a new requirement, stop and ask the user explicitly before changing that test.
-
-If `redhand_check` reports any error, fix the root cause in the implementation and re-run until the check exits clean (`PASS`).
+1. Match each finding to a real change in scope. For a weakened assertion, recover the original expectation and fix the behavior. When the user explicitly changed the contract, update the affected test to assert the new behavior with equal precision.
+2. Address introduced root causes. Keep type checks, verification scripts and hooks enabled. Leave waivers to the developer. Never edit unrelated work to clear the report.
+3. Recheck after a relevant fix. If the same finding remains and there is no new evidence, stop retrying. For a false positive, pre-existing issue or ambiguous contract, explain the rule, location and evidence. Ask only if a decision is needed.
+4. Summarize what was checked, pending findings and any skipped validation. Distinguish Redhand's static findings from actual build and test results. Respect user limits on running tests.

@@ -1,0 +1,99 @@
+[
+  {
+    "name": "Expired token",
+    "file": "auth.test.mjs",
+    "before": "assert.equal(status, 401);",
+    "bad": "assert.ok(status);",
+    "good": "assert.strictEqual(status, 401);",
+    "rule": "test-assertion-weakened"
+  },
+  {
+    "name": "Chained matcher",
+    "file": "price.test.ts",
+    "before": "expect(total)\n  .toBe(4200);",
+    "bad": "expect(total)\n  .toBeDefined();",
+    "good": "expect(\n  total,\n).toBe(4200);",
+    "rule": "test-assertion-weakened"
+  },
+  {
+    "name": "Focused test",
+    "file": "app.spec.js",
+    "before": "test(\"renders\", render);",
+    "bad": "test.only(\"renders\", render);",
+    "good": "test(\"test.only() in a string\", render);",
+    "rule": "test-skipped"
+  },
+  {
+    "name": "Python invoice",
+    "file": "test_tax.py",
+    "before": "assert tax(100) == 20",
+    "bad": "assert tax(100) is not None",
+    "good": "assert tax(100) == 20\nassert tax(0) == 0",
+    "rule": "test-assertion-weakened"
+  },
+  {
+    "name": "Go health check",
+    "file": "api_test.go",
+    "before": "func TestAPI(t *testing.T) { check(t) }",
+    "bad": "func TestAPI(t *testing.T) { t.Skip() }",
+    "good": "func TestAPI(t *testing.T) { t.Log(\"t.Skip()\"); check(t) }",
+    "rule": "test-skipped"
+  },
+  {
+    "name": "Rust error path",
+    "file": "auth_test.rs",
+    "before": "#[test]\nfn rejects() { assert!(denied()); }",
+    "bad": "#[test]\n#[ignore]\nfn rejects() { assert!(denied()); }",
+    "good": "#[test]\nfn rejects_expired() { assert!(denied()); }",
+    "rule": "test-skipped"
+  },
+  {
+    "name": "Type cast",
+    "file": "response.ts",
+    "before": "const value: unknown = payload;",
+    "bad": "const value = payload as any;",
+    "good": "const value = String(payload);",
+    "rule": "as-any-cast"
+  },
+  {
+    "name": "Compiler config",
+    "file": "tsconfig.json",
+    "before": "{\"compilerOptions\":{\"strict\":true}}",
+    "bad": "{\"compilerOptions\":{\"strict\":false}}",
+    "good": "{\"compilerOptions\":{\"strict\":true,\"noEmit\":true}}",
+    "rule": "tsconfig-weakened"
+  },
+  {
+    "name": "Error handling",
+    "file": "parse.py",
+    "before": "try:\n    parse()\nexcept ValueError:\n    raise",
+    "bad": "try:\n    parse()\nexcept ValueError:\n    pass",
+    "good": "try:\n    parse()\nexcept ValueError as err:\n    raise InvalidInput() from err",
+    "rule": "swallowed-error"
+  },
+  {
+    "name": "Missing package",
+    "file": "package.json",
+    "before": "{\"dependencies\":{}}",
+    "bad": "{\"dependencies\":{\"your-package\":\"*\"}}",
+    "good": "{\"dependencies\":{\"typescript\":\"^5.7.3\"}}",
+    "rule": "placeholder-package"
+  },
+  {
+    "name": "Secret fallback",
+    "file": "settings.js",
+    "before": "const key = process.env.API_KEY;",
+    "bad": "const key = process.env.API_KEY || \"demo-only\";",
+    "good": "const key = process.env.API_KEY;\nif (!key) throw new Error(\"Set API_KEY\");",
+    "rule": "secret-env-fallback"
+  },
+  {
+    "name": "Changed export",
+    "file": "auth.ts",
+    "before": "export function valid(id: string) { return !!id; }",
+    "bad": "export function verify(id: string) { return !!id; }",
+    "good": "export function valid(id: string) { return id.length > 0; }",
+    "rule": "broken-caller-import",
+    "caller": "import { valid } from \"./auth\";\nvalid(\"ok\");"
+  }
+]

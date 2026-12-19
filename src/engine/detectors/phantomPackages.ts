@@ -1,3 +1,4 @@
+import { version } from "../../package.js";
 import path from "node:path";
 import type { FileChange, Finding } from "../../types.js";
 import { splitLines } from "../diff.js";
@@ -134,7 +135,7 @@ async function checkRegistryExists(ecosystem: "npm" | "pypi", pkg: string): Prom
     const res = await fetch(url, {
       method: "HEAD",
       signal: AbortSignal.timeout(2500),
-      headers: { "User-Agent": "redhand-cli/1.0" },
+      headers: { "User-Agent": `redhand-cli/${version}` },
     });
     if (res.status === 404) return "missing";
     if (res.ok || res.status === 405) return "exists";

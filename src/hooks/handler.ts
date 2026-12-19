@@ -1,3 +1,4 @@
+import { recordDecision } from "./report.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -204,306 +205,117 @@ function writeBlockCount(cwd: string, sessionId: string, count: number): void {
   }
 }
 
-async function handleAntigravity(payload: AntigravityPayload): Promise<HookOutcome> {
-  const cwd = payload.cwd || payload.workspacePaths?.[0] || process.cwd();
-  const sessionId = payload.conversationId || "default";
-  const event = payload.hookEventName || "";
-  const config = loadConfig(cwd);
+type Platform = Exclude<HookPlatform, "auto">;
 
-  if (event === "SessionStart") {
-    const gitRoot = detectGitRoot(cwd);
-    if (gitRoot) {
-      captureGitSessionBaseline(gitRoot, loadConfig(gitRoot), sessionId, false);
-    }
-    return { exitCode: 0, stdout: "{}" };
-  }
-
-  if (event === "PreToolUse") {
-    const toolName = (payload.toolCall?.name || "").toLowerCase();
-    const args = payload.toolCall?.args;
-
-    if (SHELL_TOOLS.has(toolName)) {
-      const cmd = extractCommandString(args);
-      if (BYPASS_CMD_RE.test(cmd)) {
-        return {
-          exitCode: 0,
-          stdout: JSON.stringify({
-            decision: "deny",
-            reason:
-              "Redhand blocked git hook bypass (--no-verify / HUSKY=0). Fix the failing check instead.",
-          }),
-        };
-      }
-    }
-
-    const gitRoot = detectGitRoot(cwd);
-    if (gitRoot && (MUTATING_TOOLS.has(toolName) || SHELL_TOOLS.has(toolName))) {
-      markGitSessionMutated(gitRoot, loadConfig(gitRoot), sessionId);
-    } else if (!gitRoot && MUTATING_TOOLS.has(toolName)) {
-      for (const filePath of extractTargetPaths(args)) {
-        recordFileSnapshot(cwd, filePath, config, sessionId);
-      }
-    }
-
-    return { exitCode: 0, stdout: JSON.stringify({ decision: "allow" }) };
-  }
-
-  if (event === "Stop") {
-    if (payload.terminationReason && payload.terminationReason !== "NO_TOOL_CALL") {
-      return { exitCode: 0, stdout: JSON.stringify({ decision: "allow" }) };
-    }
-
-    const blocksSoFar = readBlockCount(cwd, sessionId);
-    if (
-      (typeof payload.executionNum === "number" && payload.executionNum >= config.maxStopBlocks) ||
-      blocksSoFar >= config.maxStopBlocks
-    ) {
-      writeBlockCount(cwd, sessionId, 0);
-      return { exitCode: 0, stdout: JSON.stringify({ decision: "allow" }) };
-    }
-
-    const gitRoot = detectGitRoot(cwd);
-    if (gitRoot) {
-      const baseline = readGitSessionBaseline(gitRoot, sessionId);
-      if (baseline && !baseline.mutated) {
-        return { exitCode: 0, stdout: JSON.stringify({ decision: "allow" }) };
-      }
-    } else if (!hasSnapshots(cwd, sessionId)) {
-      // No Git repo and no files edited during this session; do not block Q&A turns.
-      return { exitCode: 0, stdout: JSON.stringify({ decision: "allow" }) };
-    }
-
-    const result = await runCheck({
-      cwd,
-      mode: gitRoot ? "git" : "snapshot",
-      sessionId,
-      gitSessionScoped: Boolean(gitRoot),
-      agentMode: true,
-    });
-
-    if (result.filesChecked === 0 || result.passed) {
-      writeBlockCount(cwd, sessionId, 0);
-      if (gitRoot) {
-        captureGitSessionBaseline(gitRoot, loadConfig(gitRoot), sessionId, false);
-      } else if (result.filesChecked > 0) {
-        clearSnapshots(cwd, sessionId);
-      }
-      return { exitCode: 0, stdout: JSON.stringify({ decision: "allow" }) };
-    }
-
-    writeBlockCount(cwd, sessionId, blocksSoFar + 1);
-    return {
-      exitCode: 0,
-      stdout: JSON.stringify({
-        decision: "continue",
-        reason: formatAgentFeedback(result),
-      }),
-    };
-  }
-
-  return { exitCode: 0, stdout: "{}" };
+function normalizeEvent(raw: Record<string, unknown>, platform: Platform) {
+  const ag = raw as AntigravityPayload;
+  const cursor = raw as CursorPayload;
+  const cc = raw as ClaudeOrCodexPayload;
+  const name = (ag.hookEventName || cc.hook_event_name || "").toLowerCase();
+  const tool = (ag.toolCall?.name || cc.tool_name || "").toLowerCase();
+  const args = ag.toolCall?.args ?? cc.tool_input;
+  const shell = SHELL_TOOLS.has(tool) || name === "beforeshellexecution";
+  const editing = MUTATING_TOOLS.has(tool) || name === "beforefileedit" || name === "afterfileedit";
+  return {
+    name, platform, shell, editing,
+    cwd: cc.cwd || ag.workspacePaths?.[0] || cursor.workspace_roots?.[0] || process.cwd(),
+    session: ag.conversationId || cc.session_id || cursor.conversation_id || "default",
+    command: cursor.command ?? extractCommandString(args),
+    paths: cursor.file_path ? [cursor.file_path] : extractTargetPaths(args),
+    canceled: (ag.terminationReason && ag.terminationReason !== "NO_TOOL_CALL") ||
+      (cursor.status && cursor.status !== "completed"),
+    loops: ag.executionNum ?? cursor.loop_count ?? 0,
+  };
 }
 
-async function handleClaudeOrCodex(payload: ClaudeOrCodexPayload): Promise<HookOutcome> {
-  const cwd = payload.cwd || process.cwd();
-  const sessionId = payload.session_id || "default";
-  const event = payload.hook_event_name || "";
-  const config = loadConfig(cwd);
+type Event = ReturnType<typeof normalizeEvent>;
 
-  if (event === "SessionStart") {
-    const gitRoot = detectGitRoot(cwd);
-    if (gitRoot) {
-      captureGitSessionBaseline(gitRoot, loadConfig(gitRoot), sessionId, false);
-    }
-    return { exitCode: 0 };
+function respond(event: Event, message?: string): HookOutcome {
+  const { platform, name } = event;
+  if (platform === "antigravity") {
+    const decision = message ? (name === "stop" ? "continue" : "deny") : "allow";
+    const response = name === "sessionstart" ? {} : { decision, reason: message };
+    return { exitCode: 0, stdout: JSON.stringify(response) };
   }
-
-  if (event === "PreToolUse") {
-    const toolName = (payload.tool_name || "").toLowerCase();
-    const args = payload.tool_input;
-
-    if (SHELL_TOOLS.has(toolName)) {
-      const cmd = extractCommandString(args);
-      if (BYPASS_CMD_RE.test(cmd)) {
-        return {
-          exitCode: 2,
-          stderr:
-            "Redhand blocked git hook bypass (--no-verify / HUSKY=0). Fix the failing check instead.",
-        };
-      }
-    }
-
-    const gitRoot = detectGitRoot(cwd);
-    if (gitRoot && (MUTATING_TOOLS.has(toolName) || SHELL_TOOLS.has(toolName))) {
-      markGitSessionMutated(gitRoot, loadConfig(gitRoot), sessionId);
-    } else if (!gitRoot && MUTATING_TOOLS.has(toolName)) {
-      for (const filePath of extractTargetPaths(args)) {
-        recordFileSnapshot(cwd, filePath, config, sessionId);
-      }
-    }
-
-    return { exitCode: 0 };
+  if (platform === "cursor") {
+    const response = name === "beforeshellexecution"
+      ? { permission: message ? "deny" : "allow", user_message: message, agent_message: message }
+      : { followup_message: message };
+    return { exitCode: 0, stdout: JSON.stringify(response) };
   }
-
-  if (event === "Stop") {
-    const blocksSoFar = readBlockCount(cwd, sessionId);
-    if (
-      (payload.stop_hook_active && blocksSoFar >= config.maxStopBlocks) ||
-      blocksSoFar >= config.maxStopBlocks
-    ) {
-      writeBlockCount(cwd, sessionId, 0);
-      return { exitCode: 0 };
-    }
-
-    const gitRoot = detectGitRoot(cwd);
-    if (gitRoot) {
-      const baseline = readGitSessionBaseline(gitRoot, sessionId);
-      if (baseline && !baseline.mutated) {
-        return { exitCode: 0 };
-      }
-    } else if (!hasSnapshots(cwd, sessionId)) {
-      return { exitCode: 0 };
-    }
-
-    const result = await runCheck({
-      cwd,
-      mode: gitRoot ? "git" : "snapshot",
-      sessionId,
-      gitSessionScoped: Boolean(gitRoot),
-      agentMode: true,
-    });
-
-    if (result.filesChecked === 0 || result.passed) {
-      writeBlockCount(cwd, sessionId, 0);
-      if (gitRoot) {
-        captureGitSessionBaseline(gitRoot, loadConfig(gitRoot), sessionId, false);
-      } else if (result.filesChecked > 0) {
-        clearSnapshots(cwd, sessionId);
-      }
-      return { exitCode: 0 };
-    }
-
-    writeBlockCount(cwd, sessionId, blocksSoFar + 1);
-    return {
-      exitCode: 2,
-      stderr: formatAgentFeedback(result),
-    };
-  }
-
-  return { exitCode: 0 };
+  return message ? { exitCode: 2, stderr: message } : { exitCode: 0 };
 }
 
-async function handleCursor(payload: CursorPayload): Promise<HookOutcome> {
-  const cwd = payload.cwd || payload.workspace_roots?.[0] || process.cwd();
-  const sessionId = payload.conversation_id || "default";
-  const event = (payload.hook_event_name || "").toLowerCase();
-  const config = loadConfig(cwd);
+async function handleEvent(event: Event, observe: boolean): Promise<HookOutcome> {
+  const { cwd, platform, session, name } = event;
+  if (name === "stop" && event.canceled) return respond(event);
 
-  if (event === "sessionstart") {
-    const gitRoot = detectGitRoot(cwd);
-    if (gitRoot) {
-      captureGitSessionBaseline(gitRoot, loadConfig(gitRoot), sessionId, false);
-    } else {
-      captureFolderBaseline(cwd, config, sessionId);
-    }
-    return { exitCode: 0, stdout: "{}" };
+  const gitRoot = detectGitRoot(cwd);
+  const root = gitRoot ?? cwd;
+  const config = loadConfig(root);
+  const reset = () => {
+    if (gitRoot) captureGitSessionBaseline(root, config, session, false);
+    else if (platform === "cursor") captureFolderBaseline(root, config, session);
+    else clearSnapshots(root, session);
+    writeBlockCount(root, session, 0);
+  };
+
+  if (name === "sessionstart") {
+    reset();
+    return respond(event);
   }
 
-  if (event === "beforeshellexecution") {
-    const cmd =
-      typeof payload.command === "string"
-        ? payload.command
-        : extractCommandString(payload as unknown as Record<string, unknown>);
-    if (BYPASS_CMD_RE.test(cmd)) {
-      const msg =
-        "Redhand blocked git hook bypass (--no-verify / HUSKY=0). Fix the failing check instead.";
-      return {
-        exitCode: 0,
-        stdout: JSON.stringify({
-          permission: "deny",
-          user_message: msg,
-          agent_message: msg,
-        }),
-      };
+  if (name !== "stop") {
+    if (event.shell && BYPASS_CMD_RE.test(event.command)) {
+      recordDecision(root, session, platform, observe ? "observed" : "blocked", 0, undefined, true);
+      if (!observe) return respond(event, "Redhand blocked git hook bypass (--no-verify / HUSKY=0). Fix the failing check instead.");
     }
-
-    const gitRoot = detectGitRoot(cwd);
-    if (gitRoot) {
-      markGitSessionMutated(gitRoot, loadConfig(gitRoot), sessionId);
-    } else if (!hasSnapshots(cwd, sessionId)) {
-      captureFolderBaseline(cwd, config, sessionId);
-    }
-
-    return { exitCode: 0, stdout: JSON.stringify({ permission: "allow" }) };
-  }
-
-  if (event === "beforefileedit" || event === "afterfileedit") {
-    const gitRoot = detectGitRoot(cwd);
-    if (gitRoot) {
-      markGitSessionMutated(gitRoot, loadConfig(gitRoot), sessionId);
-    } else if (event === "beforefileedit" && payload.file_path) {
-      recordFileSnapshot(cwd, payload.file_path, config, sessionId);
-    }
-    return { exitCode: 0, stdout: "{}" };
-  }
-
-  if (event === "stop") {
-    if (payload.status && payload.status !== "completed") {
-      return { exitCode: 0, stdout: "{}" };
-    }
-
-    const blocksSoFar = readBlockCount(cwd, sessionId);
-    if (
-      (typeof payload.loop_count === "number" && payload.loop_count >= config.maxStopBlocks) ||
-      blocksSoFar >= config.maxStopBlocks
-    ) {
-      writeBlockCount(cwd, sessionId, 0);
-      return { exitCode: 0, stdout: "{}" };
-    }
-
-    const gitRoot = detectGitRoot(cwd);
-    if (gitRoot) {
-      const baseline = readGitSessionBaseline(gitRoot, sessionId);
-      if (baseline && !baseline.mutated) {
-        return { exitCode: 0, stdout: "{}" };
-      }
-    } else if (!hasSnapshots(cwd, sessionId)) {
-      return { exitCode: 0, stdout: "{}" };
-    }
-
-    const result = await runCheck({
-      cwd,
-      mode: gitRoot ? "git" : "snapshot",
-      sessionId,
-      gitSessionScoped: Boolean(gitRoot),
-      agentMode: true,
-    });
-
-    if (result.filesChecked === 0 || result.passed) {
-      writeBlockCount(cwd, sessionId, 0);
+    if (event.editing || event.shell) {
       if (gitRoot) {
-        captureGitSessionBaseline(gitRoot, loadConfig(gitRoot), sessionId, false);
-      } else if (result.filesChecked > 0) {
-        captureFolderBaseline(cwd, config, sessionId);
+        markGitSessionMutated(root, config, session);
+      } else if (event.shell) {
+        captureFolderBaseline(root, config, session, true);
+      } else if (event.editing && name !== "afterfileedit") {
+        for (const target of event.paths) recordFileSnapshot(root, target, config, session);
       }
-      return { exitCode: 0, stdout: "{}" };
     }
-
-    writeBlockCount(cwd, sessionId, blocksSoFar + 1);
-    return {
-      exitCode: 0,
-      stdout: JSON.stringify({
-        followup_message: formatAgentFeedback(result),
-      }),
-    };
+    return respond(event);
   }
 
-  return { exitCode: 0, stdout: "{}" };
+  const blocks = readBlockCount(root, session);
+  const baseline = gitRoot ? readGitSessionBaseline(root, session) : null;
+  const maxBlocks = baseline?.config?.maxStopBlocks ?? config.maxStopBlocks;
+  const capped = blocks >= maxBlocks || event.loops >= maxBlocks;
+  if (gitRoot) {
+    if (baseline && !baseline.mutated) return respond(event);
+  } else if (!hasSnapshots(root, session)) {
+    return respond(event);
+  }
+
+  try {
+    const result = await runCheck({
+      cwd: root, mode: gitRoot ? "git" : "snapshot", sessionId: session,
+      gitSessionScoped: Boolean(baseline), agentMode: true,
+    });
+    const decision = result.passed ? "passed" : observe ? "observed" : capped ? "limit" : "blocked";
+    if (result.filesChecked || blocks) recordDecision(root, session, platform, decision, blocks, result);
+    if (decision === "blocked") {
+      writeBlockCount(root, session, blocks + 1);
+      return respond(event, formatAgentFeedback(result));
+    }
+    reset();
+    return respond(event);
+  } catch (err) {
+    recordDecision(root, session, platform, "failed", blocks);
+    writeBlockCount(root, session, observe || capped ? 0 : blocks + 1);
+    return respond(event, observe || capped ? undefined : `Redhand could not check this turn: ${(err as Error).message}`);
+  }
 }
 
 export async function processHookInput(
   rawStdin: string,
   platformHint: HookPlatform = "auto",
+  observe = false,
 ): Promise<HookOutcome> {
   const trimmed = rawStdin.trim();
   if (!trimmed) {
@@ -522,22 +334,23 @@ export async function processHookInput(
   }
 
   const platform = detectPlatform(parsed, platformHint);
-  if (platform === "antigravity") {
-    return handleAntigravity(parsed as unknown as AntigravityPayload);
+  const event = normalizeEvent(parsed, platform);
+  if (!observe) return handleEvent(event, false);
+  try {
+    return await handleEvent(event, true);
+  } catch {
+    recordDecision(event.cwd, event.session, platform, "failed", 0);
+    return respond(event);
   }
-  if (platform === "cursor") {
-    return handleCursor(parsed as unknown as CursorPayload);
-  }
-  return handleClaudeOrCodex(parsed as unknown as ClaudeOrCodexPayload);
 }
 
-export async function runHookFromStdin(platformHint: HookPlatform = "auto"): Promise<void> {
+export async function runHookFromStdin(platformHint: HookPlatform = "auto", observe = false): Promise<void> {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
   const raw = Buffer.concat(chunks).toString("utf8");
-  const outcome = await processHookInput(raw, platformHint);
+  const outcome = await processHookInput(raw, platformHint, observe);
   if (outcome.stdout) {
     process.stdout.write(`${outcome.stdout}\n`);
   }

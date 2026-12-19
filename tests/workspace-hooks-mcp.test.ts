@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { runCheck } from "../src/engine/runner.js";
 import { formatMarkdown, formatSarif } from "../src/format.js";
 import { processHookInput } from "../src/hooks/handler.js";
-import { runInstall } from "../src/installer/setup.js";
+import { doctor, runInstall } from "../src/installer/setup.js";
+import { readReport } from "../src/hooks/report.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI_PATH = path.join(REPO_ROOT, "dist", "cli.js");
@@ -260,6 +261,37 @@ describe("MCP STDIO Server end-to-end", () => {
 });
 
 describe("Installer end-to-end", () => {
+  it("preflights all targets, respects dry runs and preserves unrelated settings on uninstall", () => {
+    const cwd = makeTempDir("redhand-settings-");
+    const options = { cwd, scope: "project", target: "codex" } as const;
+    const file = path.join(cwd, ".codex/hooks.json");
+    const prev = process.env.REDHAND_BACKUP_DIR;
+    process.env.REDHAND_BACKUP_DIR = path.join(cwd, "backup");
+    try {
+      runInstall({ ...options, dryRun: true });
+      assert.deepEqual(fs.readdirSync(cwd), []);
+      fs.mkdirSync(path.dirname(file));
+      fs.writeFileSync(file, "{ broken");
+      assert.throws(() => runInstall({ ...options, target: "all" }), /Cannot parse/);
+      assert.equal(fs.readFileSync(file, "utf8"), "{ broken");
+      assert.deepEqual(fs.readdirSync(cwd), [".codex"]);
+      const unrelated = { hooks: { Stop: [{ hooks: [{ type: "command", command: "my-redhand-check" }] }] } };
+      fs.writeFileSync(file, JSON.stringify(unrelated));
+      runInstall({ ...options, observe: true });
+      assert.equal(doctor(options).diagnostics[0]?.mode, "observe");
+      assert.equal(runInstall({ ...options, observe: true })[0]?.status, "skipped");
+      runInstall(options);
+      assert.equal(doctor(options).diagnostics[0]?.mode, "enforce");
+      runInstall({ ...options, uninstall: true });
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), unrelated);
+      assert.ok(fs.readdirSync(process.env.REDHAND_BACKUP_DIR).length > 0);
+    } finally {
+      if (prev === undefined) delete process.env.REDHAND_BACKUP_DIR;
+      else process.env.REDHAND_BACKUP_DIR = prev;
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("installs Antigravity, Claude, Codex, Cursor, and Git hook cleanly into a project", () => {
     const dir = makeTempDir("redhand-install-");
     try {
@@ -275,7 +307,8 @@ describe("Installer end-to-end", () => {
       assert.ok(fs.existsSync(path.join(dir, ".agents/plugins/redhand/mcp_config.json")));
       assert.ok(fs.existsSync(path.join(dir, ".claude/settings.json")));
       assert.ok(fs.existsSync(path.join(dir, ".claude/skills/redhand/SKILL.md")));
-      assert.ok(fs.existsSync(path.join(dir, ".codex/skills/redhand/SKILL.md")));
+      assert.ok(fs.existsSync(path.join(dir, ".agents/skills/redhand/SKILL.md")));
+      assert.equal(fs.existsSync(path.join(dir, ".codex/skills/redhand/SKILL.md")), false);
       assert.ok(fs.existsSync(path.join(dir, ".codex/hooks.json")));
       assert.ok(fs.existsSync(path.join(dir, ".cursor/skills/redhand/SKILL.md")));
       assert.ok(fs.existsSync(path.join(dir, ".cursor/hooks.json")));
@@ -285,6 +318,9 @@ describe("Installer end-to-end", () => {
       assert.ok(fs.existsSync(preCommitPath));
       const preCommitContent = fs.readFileSync(preCommitPath, "utf8");
       assert.ok(!preCommitContent.includes("\\"), "pre-commit hook must use POSIX forward slashes");
+      assert.match(preCommitContent, /--staged/);
+      const diagnostics = doctor({ cwd: dir, target: "all", scope: "project" });
+      assert.ok(diagnostics.diagnostics.every(d => d.status === "configured"));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -292,6 +328,49 @@ describe("Installer end-to-end", () => {
 });
 
 describe("Dirty Git session baseline isolation + strict CLI validation", () => {
+  it("tracks commits across a turn, pairs test moves and distinguishes staged contents", async () => {
+    const cwd = makeTempDir("redhand-git-turn-");
+    const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
+    const hook = (hook_event_name: string) => processHookInput(JSON.stringify({
+      hook_event_name, cwd, session_id: "commit-turn", tool_name: "Bash",
+    }), "claude");
+    try {
+      git("init");
+      git("config", "user.email", "dev@example.com");
+      git("config", "user.name", "Dev");
+      const original = "assert.equal(status, 401);\n";
+      fs.writeFileSync(path.join(cwd, "auth.test.ts"), original);
+      git("add", ".");
+      git("commit", "-m", "start");
+      await assert.rejects(runCheck({ cwd, baseRef: "missing-ref" }), /Cannot resolve Git base/);
+      await hook("SessionStart");
+      await hook("PreToolUse");
+      const moved = path.join(cwd, "новый тест.test.ts");
+      fs.renameSync(path.join(cwd, "auth.test.ts"), moved);
+      assert.equal((await runCheck({ cwd })).errors, 0);
+      git("add", "-A");
+      assert.equal((await runCheck({ cwd, staged: true })).errors, 0);
+      git("commit", "-m", "rename");
+      assert.equal((await hook("Stop")).exitCode, 0);
+      await hook("PreToolUse");
+      fs.writeFileSync(moved, "assert.ok(status);\n");
+      git("add", "-A");
+      fs.writeFileSync(moved, original);
+      assert.equal((await runCheck({ cwd, staged: true })).findings[0]?.rule, "test-assertion-weakened");
+      assert.equal((await runCheck({ cwd })).errors, 0);
+      git("commit", "-m", "weaken");
+      fs.writeFileSync(moved, "assert.ok(status);\n");
+      const stop = await hook("Stop");
+      assert.equal(stop.exitCode, 2);
+      assert.match(stop.stderr ?? "", /test-assertion-weakened/);
+      fs.writeFileSync(moved, original);
+      assert.equal((await hook("Stop")).exitCode, 0);
+      assert.equal(readReport(cwd)?.previous[0]?.rule, "test-assertion-weakened");
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("ignores pre-existing uncommitted dirty files on Q&A turns and clean agent edits", async () => {
     const dir = makeTempDir("redhand-dirty-git-");
     const sessionId = `dirty-sess-${Date.now()}`;
@@ -404,6 +483,27 @@ describe("Dirty Git session baseline isolation + strict CLI validation", () => {
 });
 
 describe("Cursor & OpenAI Codex native lifecycle hooks", () => {
+  it("observe mode allows completion and records filenames and rules without code snippets", async () => {
+    const cwd = makeTempDir("redhand-observe-");
+    const file = path.join(cwd, "auth.test.ts");
+    const hook = (name: string) => processHookInput(JSON.stringify({
+      session_id: "observation", cwd, hook_event_name: name,
+      tool_name: "apply_patch", tool_input: { command: "*** Update File: auth.test.ts" },
+    }), "codex", true);
+    try {
+      fs.writeFileSync(file, "expect(privateResult).toBe(401);");
+      await hook("PreToolUse");
+      fs.writeFileSync(file, "expect(privateResult).toBeDefined();");
+      assert.equal((await hook("Stop")).exitCode, 0);
+      const report = readReport(cwd);
+      assert.equal(report?.decision, "observed");
+      assert.equal(report?.findings[0]?.rule, "test-assertion-weakened");
+      assert.doesNotMatch(JSON.stringify(report), /privateResult/);
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("enforces Cursor hooks (sessionStart, beforeShellExecution, stop + blocks agent-self-waiver)", async () => {
     const dir = makeTempDir("redhand-cursor-");
     const convId = `cursor-${Date.now()}`;

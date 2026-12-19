@@ -59,6 +59,7 @@ export interface CheckOptions {
   baseRef?: string;
   sessionId?: string;
   gitSessionScoped?: boolean;
+  staged?: boolean;
   agentMode?: boolean;
   verifyPackages?: boolean;
   failOnWarn?: boolean;

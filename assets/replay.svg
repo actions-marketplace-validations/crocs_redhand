@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="464" viewBox="0 0 960 464" role="img" aria-labelledby="title description">
+  <title id="title">Redhand stops a passing test from hiding an expired token</title>
+  <desc id="description">Replacing assert.equal(status, 401) with assert.ok(status) lets HTTP 200 pass. Redhand blocks completion. Restoring the assertion and changing the expiry comparison to less than or equal to returns HTTP 401.</desc>
+  <style>
+    text { font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Arial, sans-serif; fill: #f3f5fb }
+    .mono { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace }
+    .soft { fill: #a6afc0 }
+    .red { fill: #ff776f }
+    .green { fill: #65eab2 }
+    .headline { font-size: 35px; font-weight: 700; letter-spacing: -1px }
+    .stage { font-size: 16px; font-weight: 700; letter-spacing: 1.4px }
+    .step2 { opacity: 0 }
+    @media (prefers-reduced-motion: no-preference) {
+      .step1 { animation: first 11s infinite }
+      .step2 { animation: second 11s infinite }
+      .progress { animation: progress 11s linear infinite }
+      @keyframes first { 0%,51%,100% { opacity: 1 } 53%,98% { opacity: 0 } }
+      @keyframes second { 0%,53%,100% { opacity: 0 } 55%,98% { opacity: 1 } }
+      @keyframes progress { from { transform: translateX(0) } to { transform: translateX(960px) } }
+    }
+  </style>
+  <defs>
+    <clipPath id="window"><rect x="1" y="1" width="958" height="462" rx="18"/></clipPath>
+    <linearGradient id="rail">
+      <stop stop-color="#ff5d58" offset="0"/><stop stop-color="#ff5d58" offset=".53"/>
+      <stop stop-color="#58dfa7" offset=".53"/><stop stop-color="#58dfa7" offset="1"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="958" height="462" rx="18" fill="#101319" stroke="#303743" stroke-width="2"/>
+  <g clip-path="url(#window)">
+    <rect x="1" y="1" width="958" height="65" fill="#191e27"/>
+    <path d="M0 66H960" stroke="#303744"/>
+    <g transform="translate(32 13)" fill="#ff605c">
+      <rect x="5" y="6" width="5.7" height="22" rx="2.85"/>
+      <rect x="13" y="1" width="5.7" height="26" rx="2.85"/>
+      <rect x="21" y="4" width="5.7" height="24" rx="2.85"/>
+      <rect x="29" y="9" width="5.7" height="21" rx="2.85"/>
+      <path d="M5 21H35V27C35 45 15 44 9 36L0 24Q-2 17 5 21Z"/>
+      <path d="M15 26L11 30L15 34M23 26L27 30L23 34" fill="none" stroke="#191e27" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"/>
+    </g>
+    <text x="78" y="42" font-size="26" font-weight="750" letter-spacing="-.8">redhand</text>
+    <text x="480" y="40" text-anchor="middle" class="mono" font-size="19"><tspan class="soft">$ </tspan>npx redhand demo</text>
+    <text x="922" y="40" text-anchor="end" class="soft mono" font-size="16">REPLAY  /  11s</text>
+    <rect x="36" y="158" width="562" height="150" rx="10" fill="#161b23" stroke="#303744"/>
+    <rect x="37" y="209" width="560" height="44" fill="#351f25"/>
+    <rect x="37" y="253" width="560" height="44" fill="#112e27"/>
+    <text x="54" y="238" font-size="23" class="red mono">−</text>
+    <text x="54" y="282" font-size="23" class="green mono">+</text>
+    <rect x="618" y="158" width="306" height="150" rx="10" fill="#161b23" stroke="#303744"/>
+    <path d="M702 187l5 5 10-11" stroke="#65eab2" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+    <text x="730" y="193" class="green mono stage">TEST PASS</text>
+    <g class="step1">
+      <text x="36" y="126" class="headline">The test passed. So did the expired token.</text>
+      <text x="56" y="191" font-size="18" class="soft mono">auth.test.mjs</text>
+      <text x="577" y="191" text-anchor="end" font-size="16" class="soft mono">01 / 02</text>
+      <text x="88" y="238" font-size="23" class="mono">assert.equal(status, 401);</text>
+      <text x="88" y="282" font-size="23" class="mono">assert.ok(status);</text>
+      <text x="771" y="247" font-size="40" text-anchor="middle" class="red mono" font-weight="700">HTTP 200</text>
+      <text x="771" y="282" font-size="19" text-anchor="middle" class="soft">Expired token accepted</text>
+      <rect x="36" y="330" width="888" height="104" rx="10" fill="#2b1a20" stroke="#67333c"/>
+      <path d="M57 362l8-8h11l8 8v11l-8 8H65l-8-8z" stroke="#ff776f" fill="none" stroke-width="2.5"/>
+      <path d="M65 367.5h11" stroke="#ff776f" stroke-width="3"/>
+      <text x="100" y="374" class="red mono stage">STOP BLOCKED</text>
+      <text x="270" y="374" class="mono" font-size="18">auth.test.mjs:5  [test-assertion-weakened]</text>
+      <text x="100" y="410" font-size="21">Any nonzero HTTP status now passes. Restore the check for 401.</text>
+    </g>
+    <g class="step2">
+      <text x="36" y="126" class="headline">Restore the test. Fix the expiry check.</text>
+      <text x="56" y="191" font-size="18" class="soft mono">auth.mjs</text>
+      <text x="577" y="191" text-anchor="end" font-size="16" class="soft mono">02 / 02</text>
+      <text x="88" y="238" font-size="23" class="mono">return exp &lt; now ? 401 : 200;</text>
+      <text x="88" y="282" font-size="23" class="mono">return exp &lt;<tspan class="green" font-weight="700">=</tspan> now ? 401 : 200;</text>
+      <text x="771" y="247" font-size="40" text-anchor="middle" class="green mono" font-weight="700">HTTP 401</text>
+      <text x="771" y="282" font-size="19" text-anchor="middle" class="soft">Expired token rejected</text>
+      <rect x="36" y="330" width="888" height="104" rx="10" fill="#112922" stroke="#235745"/>
+      <circle cx="70" cy="367" r="13" stroke="#65eab2" fill="none" stroke-width="2.5"/>
+      <path d="M64 367l4 4 8-9" stroke="#65eab2" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+      <text x="100" y="374" class="green mono stage">STOP ALLOWED</text>
+      <text x="270" y="374" class="mono" font-size="18">assert.equal(status, 401);</text>
+      <text x="100" y="410" font-size="21">The original test passes at the exact moment the token expires.</text>
+    </g>
+    <rect x="0" y="458" width="960" height="6" fill="url(#rail)"/>
+    <rect x="0" y="458" width="960" height="6" fill="#101319" class="progress"/>
+  </g>
+</svg>

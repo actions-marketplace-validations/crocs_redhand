@@ -7,7 +7,7 @@ import { detectSecretSafety } from "./detectors/secretSafety.js";
 import { detectTestTampering } from "./detectors/testTampering.js";
 import { detectTypeMuzzling } from "./detectors/typeMuzzling.js";
 import { applyWaivers } from "./waivers.js";
-import { resolveWorkspaceChanges } from "./workspace.js";
+import { detectGitRoot, readGitSessionBaseline, resolveWorkspaceChanges } from "./workspace.js";
 
 function computeScore(errors: number, warnings: number): number {
   const penalty = errors * 20 + warnings * 6;
@@ -32,18 +32,27 @@ function dedupeFindings(findings: Finding[]): Finding[] {
 
 export async function runCheck(options: CheckOptions): Promise<CheckResult> {
   const started = Date.now();
-  const initialConfig = loadConfig(options.cwd);
+  const gitRoot = options.mode === "snapshot" ? null : detectGitRoot(options.cwd);
+  const scoped = options.gitSessionScoped && options.mode !== "scan" && !options.files?.length &&
+    options.baseRef === undefined && !options.staged;
+  const baseline = gitRoot && scoped ? readGitSessionBaseline(gitRoot, options.sessionId) : null;
+  if (gitRoot && scoped && !baseline) {
+    throw new Error("Git session not found. Check the session ID or omit --session.");
+  }
+  // Use the same policy for file selection and detection, including after an in-turn config edit.
+  const config = baseline?.config ?? loadConfig(gitRoot ?? options.cwd);
   const { mode, root, changes } = resolveWorkspaceChanges(
     options.cwd,
-    initialConfig,
+    config,
     options.mode ?? "auto",
     options.baseRef,
     options.sessionId,
     options.files,
-    options.gitSessionScoped ?? false,
+    scoped ?? false,
+    options.staged ?? false,
+    gitRoot,
   );
 
-  const config = root !== options.cwd ? loadConfig(root) : initialConfig;
   const verifyPackages = options.verifyPackages ?? config.verifyPackages;
   const failOnWarn = options.failOnWarn ?? config.failOnWarn;
   const disabledDetectors = new Set(config.disabledDetectors);

@@ -1,3 +1,4 @@
+import { version } from "../package.js";
 import path from "node:path";
 import { loadConfig } from "../config.js";
 import { analyzeBlastRadius } from "../engine/detectors/blastRadius.js";
@@ -35,6 +36,7 @@ const TOOLS = [
           description: "Comparison mode. 'auto' picks Git diff, then snapshots, then full scan.",
         },
         baseRef: { type: "string", description: "Optional Git base ref (e.g. 'main' or 'HEAD~1')." },
+        sessionId: { type: "string", description: "Use a named snapshot or a Git hook session baseline." },
         verifyPackages: {
           type: "boolean",
           description: "Verify newly added npm/PyPI packages against public registries.",
@@ -107,7 +109,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
       result: {
         protocolVersion: requestedVersion,
         capabilities: { tools: {} },
-        serverInfo: { name: "redhand", version: "1.2.0" },
+        serverInfo: { name: "redhand", version },
       },
     };
   }
@@ -132,6 +134,8 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
           cwd,
           mode,
           baseRef: typeof args.baseRef === "string" ? args.baseRef : undefined,
+          sessionId: typeof args.sessionId === "string" ? args.sessionId : undefined,
+          gitSessionScoped: Boolean(args.sessionId),
           verifyPackages: typeof args.verifyPackages === "boolean" ? args.verifyPackages : undefined,
           agentMode: true,
         });

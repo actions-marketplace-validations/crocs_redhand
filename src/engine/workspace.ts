@@ -126,30 +126,34 @@ export function detectGitRoot(cwd: string): string | null {
   }
 }
 
-function hasGitHead(root: string): boolean {
+function git(root: string, args: string[], timeout = 10000): string {
   try {
-    execFileSync("git", ["rev-parse", "--verify", "HEAD"], {
+    return execFileSync("git", args, {
       cwd: root,
-      stdio: ["ignore", "ignore", "ignore"],
-      timeout: 3000,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout,
+      maxBuffer: 32 * 1024 * 1024,
     });
-    return true;
-  } catch {
-    return false;
+  } catch (err) {
+    const detail = (err as { stderr?: string }).stderr?.trim() || (err as Error).message;
+    throw new Error(`git ${args[0]} failed in ${root}: ${detail}`, { cause: err });
   }
 }
 
-function gitShow(root: string, ref: string, relPath: string): string | undefined {
+// null is a real baseline (unborn HEAD). A missing explicit base must never pass as an empty diff.
+function resolveCommit(root: string, baseRef?: string): string | null {
+  const ref = baseRef ?? "HEAD";
   try {
-    return execFileSync("git", ["show", `${ref}:${normalizePosix(relPath)}`], {
-      cwd: root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 4000,
-      maxBuffer: 10 * 1024 * 1024,
-    });
-  } catch {
-    return undefined;
+    return git(root, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]).trim();
+  } catch (err) {
+    if (baseRef === undefined && (err as { cause?: { status?: number } }).cause?.status === 1) {
+      const branch = git(root, ["symbolic-ref", "-q", "HEAD"]).trim();
+      if (branch.startsWith("refs/heads/") && !git(root, ["for-each-ref", "--count=1", branch]).trim()) {
+        return null;
+      }
+    }
+    throw new Error(`Cannot resolve Git base '${ref}'. Fetch the ref and its history before checking.`, { cause: err });
   }
 }
 
@@ -162,97 +166,130 @@ function readUtf8Safe(absPath: string, maxBytes: number): string | null {
   }
 }
 
-function execGit(root: string, args: string[], timeout = 5000): string | null {
-  try {
-    return execFileSync("git", args, {
-      cwd: root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout,
-      maxBuffer: 10 * 1024 * 1024,
-    });
-  } catch {
-    return null;
+// Git reports unstaged moves as delete + untracked. Only pair identical test contents
+// in that case. Tracked moves can be paired even after edits using Git's similarity data.
+function pairTestMoves(changes: FileChange[], moves: Map<string, string>): FileChange[] {
+  const deletions = new Map<string, FileChange>();
+  const byText = new Map<string, FileChange[]>();
+  for (const ch of changes) {
+    if (!ch.isTest || ch.status !== "deleted" || !ch.before) continue;
+    deletions.set(ch.path, ch);
+    const key = ch.before.replace(/\r\n/g, "\n");
+    const matches = byText.get(key) ?? [];
+    matches.push(ch);
+    byText.set(key, matches);
   }
+  if (!deletions.size) return changes;
+
+  const paired = new Set<FileChange>();
+  function pair(old: FileChange, next: FileChange): void {
+    paired.add(old);
+    const { added, removed } = diffLines(old.before!, next.after);
+    next.status = "modified";
+    next.before = old.before;
+    next.addedLines = added;
+    next.removedLines = removed;
+  }
+
+  const additions = changes.filter((ch) => ch.isTest && ch.status === "added");
+  for (const next of additions) {
+    const old = deletions.get(moves.get(next.path) ?? "");
+    if (old && !paired.has(old) && old.language === next.language) pair(old, next);
+  }
+  for (const next of additions) {
+    if (next.status !== "added") continue;
+    const old = byText.get(next.after.replace(/\r\n/g, "\n"))?.find((ch) => !paired.has(ch) && ch.language === next.language);
+    if (old) pair(old, next);
+  }
+  return changes.filter((ch) => !paired.has(ch));
+}
+
+function changesSince(
+  root: string,
+  config: RedhandConfig,
+  commit: string | null,
+  options: {
+    untracked: boolean;
+    staged?: boolean;
+    dirtyBefore?: Record<string, GitBaselineFile>;
+    capturing?: boolean;
+  },
+): FileChange[] {
+  const touched = new Map<string, "added" | "modified" | "deleted">();
+  const moves = new Map<string, string>();
+  const cached = options.staged ? ["--cached"] : [];
+  if (commit) {
+    const fields = git(root, [
+      "diff", "--name-status", "-z", "--find-renames", ...cached, commit, "--",
+    ]).split("\0");
+    for (let i = 0; i < fields.length - 1;) {
+      const code = fields[i++]!;
+      const rel = fields[i++]!;
+      if (code.startsWith("R")) {
+        const next = fields[i++]!;
+        moves.set(next, rel);
+        touched.set(rel, "deleted");
+        touched.set(next, "added");
+      } else {
+        touched.set(rel, code === "D" ? "deleted" : code === "A" ? "added" : "modified");
+      }
+    }
+  } else {
+    for (const rel of git(root, ["ls-files", "-z", "--cached"]).split("\0")) {
+      if (rel) touched.set(rel, "added");
+    }
+  }
+
+  if (options.untracked && !options.staged) {
+    for (const rel of git(root, ["ls-files", "-z", "--others", "--exclude-standard"]).split("\0")) {
+      if (rel) touched.set(rel, touched.get(rel) === "deleted" ? "modified" : "added");
+    }
+  }
+
+  // A dirty file may now equal the base commit, or an untracked file may have vanished.
+  for (const rel of Object.keys(options.dirtyBefore ?? {})) {
+    if (!touched.has(rel)) {
+      touched.set(rel, fs.existsSync(path.resolve(root, rel)) ? "modified" : "deleted");
+    }
+  }
+
+  const changes: FileChange[] = [];
+  for (const [rel, status] of touched) {
+    if (isIgnoredPath(rel, config.ignore) || BINARY_EXTENSIONS.has(path.extname(rel).toLowerCase())) continue;
+    const absPath = path.resolve(root, rel);
+    const prev = options.dirtyBefore && Object.hasOwn(options.dirtyBefore, rel)
+      ? options.dirtyBefore[rel] : undefined;
+    const deleted = status === "deleted";
+    const before = prev
+      ? (prev.status === "deleted" ? undefined : prev.content)
+      : commit && status !== "added" ? git(root, ["show", `${commit}:${rel}`]) : undefined;
+    if (deleted && before === undefined) continue;
+    const after = deleted ? "" : options.staged
+      ? git(root, ["show", `:${rel}`])
+      : readUtf8Safe(absPath, config.maxFileSizeBytes);
+    if (after === null || after.includes("\0") || before?.includes("\0")) continue;
+    if (options.staged && Buffer.byteLength(after) > config.maxFileSizeBytes) continue;
+    if (!deleted && before === after) continue;
+    const { added, removed } = diffLines(before ?? "", after);
+    changes.push({
+      path: rel, absPath,
+      status: deleted ? "deleted" : before === undefined ? "added" : "modified",
+      language: detectLanguage(rel), isTest: isTestFile(rel),
+      before, after, addedLines: added, removedLines: removed,
+    });
+  }
+  return options.capturing ? changes : pairTestMoves(changes, moves);
 }
 
 export function collectGitChanges(
   root: string,
   config: RedhandConfig,
   baseRef?: string,
+  staged = false,
 ): FileChange[] {
-  const hasHead = hasGitHead(root);
-  const compareRef = baseRef || (hasHead ? "HEAD" : undefined);
-  const touched = new Map<string, "added" | "modified" | "deleted">();
-
-  if (compareRef) {
-    const nameStatus = execGit(root, ["diff", "--name-status", "--no-renames", compareRef]);
-    if (nameStatus) {
-      for (const rawLine of nameStatus.split(/\r?\n/)) {
-        if (!rawLine.trim()) continue;
-        const [code, ...rest] = rawLine.split("\t");
-        const rel = normalizePosix(rest.join("\t"));
-        if (!rel || isIgnoredPath(rel, config.ignore)) continue;
-        if (code?.startsWith("D")) touched.set(rel, "deleted");
-        else if (code?.startsWith("A")) touched.set(rel, "added");
-        else touched.set(rel, "modified");
-      }
-    }
-  } else {
-    const staged = execGit(root, ["diff", "--cached", "--name-only"], 4000);
-    if (staged) {
-      for (const rawLine of staged.split(/\r?\n/)) {
-        const rel = normalizePosix(rawLine.trim());
-        if (rel && !isIgnoredPath(rel, config.ignore)) {
-          touched.set(rel, "added");
-        }
-      }
-    }
-  }
-
-  if (!baseRef) {
-    const untracked = execGit(root, ["ls-files", "--others", "--exclude-standard"]);
-    if (untracked) {
-      for (const rawLine of untracked.split(/\r?\n/)) {
-        const rel = normalizePosix(rawLine.trim());
-        if (rel && !isIgnoredPath(rel, config.ignore) && !touched.has(rel)) {
-          touched.set(rel, "added");
-        }
-      }
-    }
-  }
-
-  const changes: FileChange[] = [];
-  for (const [rel, status] of touched) {
-    const absPath = path.resolve(root, rel);
-    const before = compareRef && status !== "added" ? gitShow(root, compareRef, rel) : undefined;
-    const after = status === "deleted" ? "" : readUtf8Safe(absPath, config.maxFileSizeBytes);
-
-    if (after === null) continue;
-    if (status === "deleted" && before === undefined) continue;
-
-    const { added, removed } =
-      before !== undefined
-        ? diffLines(before, after)
-        : {
-            added: splitLines(after).map((text, idx) => ({ line: idx + 1, text })),
-            removed: [],
-          };
-
-    changes.push({
-      path: rel,
-      absPath,
-      status,
-      language: detectLanguage(rel),
-      isTest: isTestFile(rel),
-      before,
-      after,
-      addedLines: added,
-      removedLines: removed,
-    });
-  }
-
-  return changes;
+  return changesSince(root, config, resolveCommit(root, baseRef), {
+    untracked: baseRef === undefined, staged,
+  });
 }
 
 interface GitBaselineFile {
@@ -261,6 +298,8 @@ interface GitBaselineFile {
 }
 
 interface GitSessionBaseline {
+  head?: string | null;
+  config?: RedhandConfig;
   root: string;
   mutated: boolean;
   capturedAt: number;
@@ -297,14 +336,17 @@ export function captureGitSessionBaseline(
   sessionId = "default",
   mutated = false,
 ): void {
-  const currentDirty = collectGitChanges(gitRoot, config);
-  const dirtyBefore: Record<string, GitBaselineFile> = {};
+  const head = resolveCommit(gitRoot);
+  const currentDirty = changesSince(gitRoot, config, head, { untracked: true, capturing: true });
+  const dirtyBefore: Record<string, GitBaselineFile> = Object.create(null);
   for (const ch of currentDirty) {
     if (ch.status === "added" || ch.status === "modified" || ch.status === "deleted") {
       dirtyBefore[ch.path] = { status: ch.status, content: ch.after };
     }
   }
   const store: GitSessionBaseline = {
+    head,
+    config,
     root: path.resolve(gitRoot),
     mutated,
     capturedAt: Date.now(),
@@ -312,7 +354,7 @@ export function captureGitSessionBaseline(
   };
   const p = getGitBaselinePath(gitRoot, sessionId);
   fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, JSON.stringify(store), "utf8");
+  fs.writeFileSync(p, JSON.stringify(store), { mode: 0o600 });
 }
 
 export function markGitSessionMutated(
@@ -346,44 +388,12 @@ export function collectGitSessionChanges(
   sessionId = "default",
 ): FileChange[] {
   const baseline = readGitSessionBaseline(gitRoot, sessionId);
-  const current = collectGitChanges(gitRoot, config);
-  if (!baseline) return current;
-
-  const scoped: FileChange[] = [];
-  for (const ch of current) {
-    const prev = baseline.dirtyBefore[ch.path];
-    if (!prev) {
-      scoped.push(ch);
-      continue;
-    }
-
-    // File was already dirty before the agent acted and has not changed at all.
-    if (prev.status === ch.status && prev.content === ch.after) {
-      continue;
-    }
-
-    if (ch.status === "deleted") {
-      scoped.push({
-        ...ch,
-        before: prev.content,
-        removedLines: splitLines(prev.content).map((text, idx) => ({ line: idx + 1, text })),
-      });
-      continue;
-    }
-
-    const { added, removed } = diffLines(prev.content, ch.after);
-    if (added.length === 0 && removed.length === 0) continue;
-
-    scoped.push({
-      ...ch,
-      status: prev.status === "deleted" ? "added" : "modified",
-      before: prev.status === "deleted" ? undefined : prev.content,
-      addedLines: added,
-      removedLines: removed,
-    });
-  }
-
-  return scoped;
+  if (!baseline) return collectGitChanges(gitRoot, config);
+  const base = baseline.head === undefined ? resolveCommit(gitRoot) : baseline.head;
+  return changesSince(gitRoot, config, base, {
+    dirtyBefore: baseline.dirtyBefore,
+    untracked: true,
+  });
 }
 
 interface SnapshotEntry {
@@ -393,6 +403,7 @@ interface SnapshotEntry {
 }
 
 interface SnapshotStore {
+  full?: boolean;
   root: string;
   files: Record<string, SnapshotEntry>;
 }
@@ -439,7 +450,7 @@ export function recordFileSnapshot(
   const store = readSnapshotStore(storePath, absRoot);
 
   // Preserve the original baseline on repeated edits within the same turn/session.
-  if (store.files[rel]) {
+  if (Object.hasOwn(store.files, rel)) {
     return false;
   }
 
@@ -454,7 +465,7 @@ export function recordFileSnapshot(
 
   store.files[rel] = { existed, content, capturedAt: Date.now() };
   fs.mkdirSync(path.dirname(storePath), { recursive: true });
-  fs.writeFileSync(storePath, JSON.stringify(store), "utf8");
+  fs.writeFileSync(storePath, JSON.stringify(store), { mode: 0o600 });
   return true;
 }
 
@@ -462,13 +473,18 @@ export function captureFolderBaseline(
   root: string,
   config: RedhandConfig,
   sessionId?: string,
+  keepOriginals = false,
 ): number {
   const absRoot = path.resolve(root);
   const storePath = getSnapshotStorePath(absRoot, sessionId);
-  const store: SnapshotStore = { root: absRoot, files: {} };
+  const store: SnapshotStore = keepOriginals
+    ? readSnapshotStore(storePath, absRoot) : { root: absRoot, files: {} };
+  if (store.full) return Object.keys(store.files).length;
+  store.full = true;
   const files = walkFiles(absRoot, config);
 
   for (const rel of files) {
+    if (Object.hasOwn(store.files, rel)) continue;
     const absPath = path.resolve(absRoot, rel);
     const content = readUtf8Safe(absPath, config.maxFileSizeBytes);
     if (content === null) continue;
@@ -476,7 +492,7 @@ export function captureFolderBaseline(
   }
 
   fs.mkdirSync(path.dirname(storePath), { recursive: true });
-  fs.writeFileSync(storePath, JSON.stringify(store), "utf8");
+  fs.writeFileSync(storePath, JSON.stringify(store), { mode: 0o600 });
   return Object.keys(store.files).length;
 }
 
@@ -562,17 +578,10 @@ export function collectSnapshotChanges(
   }
 
   // If a full folder baseline existed, also pick up newly created files not in the original store.
-  if (Object.keys(store.files).length > 0) {
-    const oldest = Math.min(...Object.values(store.files).map((f) => f.capturedAt));
+  if (store.full) {
     for (const rel of walkFiles(absRoot, config)) {
       if (seen.has(rel)) continue;
       const absPath = path.resolve(absRoot, rel);
-      try {
-        const stat = fs.statSync(absPath);
-        if (stat.mtimeMs < oldest - 500) continue;
-      } catch {
-        continue;
-      }
       const after = readUtf8Safe(absPath, config.maxFileSizeBytes);
       if (after === null) continue;
       changes.push({
@@ -588,7 +597,7 @@ export function collectSnapshotChanges(
     }
   }
 
-  return changes;
+  return pairTestMoves(changes, new Map());
 }
 
 export function walkFiles(root: string, config: RedhandConfig): string[] {
@@ -662,58 +671,41 @@ export function resolveWorkspaceChanges(
   sessionId?: string,
   onlyFiles?: string[],
   gitSessionScoped = false,
+  staged = false,
+  gitRoot = requestedMode === "snapshot" ? null : detectGitRoot(cwd),
 ): { mode: CheckMode; root: string; changes: FileChange[] } {
   const absCwd = path.resolve(cwd);
 
-  if (onlyFiles && onlyFiles.length > 0) {
-    const gitRoot = detectGitRoot(absCwd);
-    const root = gitRoot ?? absCwd;
-    return { mode: "scan", root, changes: collectFullScan(root, config, onlyFiles) };
-  }
-
-  if (requestedMode === "scan") {
-    const gitRoot = detectGitRoot(absCwd);
-    const root = gitRoot ?? absCwd;
-    return { mode: "scan", root, changes: collectFullScan(root, config) };
-  }
-
-  if (requestedMode === "snapshot") {
-    return {
-      mode: "snapshot",
-      root: absCwd,
-      changes: collectSnapshotChanges(absCwd, config, sessionId),
-    };
-  }
-
-  if (requestedMode === "git") {
-    const gitRoot = detectGitRoot(absCwd);
-    if (!gitRoot) {
-      throw new Error(`Not inside a Git repository: ${absCwd}. Use --mode scan or snapshot.`);
+  if (baseRef !== undefined || staged) {
+    if (onlyFiles?.length || requestedMode === "scan" || requestedMode === "snapshot") {
+      throw new Error("A Git base or staged check requires Git mode and a directory, not a file list.");
     }
-    const changes =
-      gitSessionScoped && !baseRef
-        ? collectGitSessionChanges(gitRoot, config, sessionId)
-        : collectGitChanges(gitRoot, config, baseRef);
-    return { mode: "git", root: gitRoot, changes };
+    requestedMode = "git";
+  }
+  if (onlyFiles?.length || requestedMode === "scan") {
+    const root = gitRoot ?? absCwd;
+    const files = onlyFiles?.length
+      ? onlyFiles.map((f) => path.resolve(absCwd, f))
+      : root !== absCwd ? walkFiles(absCwd, config).map((f) => path.resolve(absCwd, f)) : undefined;
+    if (files?.length === 0) return { mode: "scan", root, changes: [] };
+    return { mode: "scan", root, changes: collectFullScan(root, config, files) };
   }
 
-  // Auto mode: prefer Git when available, otherwise snapshot cache, otherwise full folder scan.
-  const gitRoot = detectGitRoot(absCwd);
   if (gitRoot) {
-    const changes =
-      gitSessionScoped && !baseRef
-        ? collectGitSessionChanges(gitRoot, config, sessionId)
-        : collectGitChanges(gitRoot, config, baseRef);
+    const scoped = gitSessionScoped && baseRef === undefined && !staged;
+    const changes = scoped
+      ? collectGitSessionChanges(gitRoot, config, sessionId)
+      : collectGitChanges(gitRoot, config, baseRef, staged);
     return { mode: "git", root: gitRoot, changes };
   }
-
-  if (hasSnapshots(absCwd, sessionId)) {
-    return {
-      mode: "snapshot",
-      root: absCwd,
-      changes: collectSnapshotChanges(absCwd, config, sessionId),
-    };
+  if (requestedMode === "git") {
+    throw new Error(`Not inside a Git repository: ${absCwd}. Use --mode scan or snapshot.`);
   }
-
+  if (hasSnapshots(absCwd, sessionId)) {
+    return { mode: "snapshot", root: absCwd, changes: collectSnapshotChanges(absCwd, config, sessionId) };
+  }
+  if (requestedMode === "snapshot" || sessionId) {
+    throw new Error("Snapshot not found. Capture a baseline before editing or use --mode scan.");
+  }
   return { mode: "scan", root: absCwd, changes: collectFullScan(absCwd, config) };
 }

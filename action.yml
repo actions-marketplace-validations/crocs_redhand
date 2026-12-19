@@ -17,7 +17,7 @@ inputs:
   verify-packages:
     description: "Verify newly added npm/PyPI dependencies against public registries."
     required: false
-    default: "true"
+    default: "false"
   fail-on-warn:
     description: "Fail the workflow on warnings as well as errors."
     required: false
@@ -41,19 +41,25 @@ runs:
 
     - name: Run Redhand Check
       shell: bash
+      env:
+        RH_MODE: ${{ inputs.mode }}
+        RH_FORMAT: ${{ inputs.format }}
+        RH_BASE: ${{ inputs.base-ref }}
+        RH_VERIFY: ${{ inputs.verify-packages }}
+        RH_WARN: ${{ inputs.fail-on-warn }}
+        RH_SARIF: ${{ inputs.sarif-file }}
+        RH_PR_BASE: ${{ github.event.pull_request.base.sha }}
       run: |
-        ARGS=("check" "--mode" "${{ inputs.mode }}" "--format" "${{ inputs.format }}")
-        if [ -n "${{ inputs.base-ref }}" ]; then
-          ARGS+=("--base" "${{ inputs.base-ref }}")
+        set -euo pipefail
+        ARGS=("check" "--mode" "$RH_MODE" "--format" "$RH_FORMAT")
+        if [[ "$RH_MODE" != "scan" ]]; then
+          BASE="${RH_BASE:-$RH_PR_BASE}"
+          if [[ -n "$BASE" ]]; then ARGS+=("--base" "$BASE"); fi
         fi
-        if [ "${{ inputs.verify-packages }}" = "true" ]; then
-          ARGS+=("--verify-packages")
-        fi
-        if [ "${{ inputs.fail-on-warn }}" = "true" ]; then
-          ARGS+=("--fail-on-warn")
-        fi
-        if [ -n "${{ inputs.sarif-file }}" ]; then
-          node "${{ github.action_path }}/dist/cli.js" "${ARGS[@]}" --format sarif > "${{ inputs.sarif-file }}"
+        ARGS+=("--verify-packages=$RH_VERIFY")
+        if [[ "$RH_WARN" = "true" ]]; then ARGS+=("--fail-on-warn"); fi
+        if [[ -n "$RH_SARIF" ]]; then
+          node "$GITHUB_ACTION_PATH/dist/cli.js" "${ARGS[@]}" --format sarif > "$RH_SARIF"
         else
-          node "${{ github.action_path }}/dist/cli.js" "${ARGS[@]}"
+          node "$GITHUB_ACTION_PATH/dist/cli.js" "${ARGS[@]}"
         fi

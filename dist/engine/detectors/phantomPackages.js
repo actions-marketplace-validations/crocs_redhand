@@ -1,3 +1,4 @@
+import { version } from "../../package.js";
 import path from "node:path";
 import { splitLines } from "../diff.js";
 const PLACEHOLDER_PACKAGES = new Set([
@@ -122,7 +123,7 @@ async function checkRegistryExists(ecosystem, pkg) {
         const res = await fetch(url, {
             method: "HEAD",
             signal: AbortSignal.timeout(2500),
-            headers: { "User-Agent": "redhand-cli/1.0" },
+            headers: { "User-Agent": `redhand-cli/${version}` },
         });
         if (res.status === 404)
             return "missing";
