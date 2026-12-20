@@ -283,7 +283,7 @@ Use an independently generated, complete manifest. If every original ID in a fil
 
 ## What happens at Stop
 
-![A session snapshot captures the starting point. Redhand compares edits and asks for a retry when it detects a weakened test.](./assets/stop-flow.gif)
+![Redhand snapshots the session, blocks a weakened test and allows the agent to finish once the 401 check is restored.](./assets/stop-flow.webp)
 
 1. **Record the starting point.** Git hooks for agent sessions remember the starting commit and pre-existing local edits. In plain folders Redhand uses pre-edit snapshots.
 2. **Compare the changes.** A commit made during the turn stays in scope. Redhand pairs identical test moves and uses Git rename detection for tracked moves. A missing Git base fails the check. An empty comparison prints `NO FILES`.
