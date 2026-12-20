@@ -27,15 +27,6 @@ Redhand checks the diff locally and points Claude Code, Codex, Cursor or Antigra
 
 ![An expired token returns HTTP 200. Redhand blocks a weakened assertion, then accepts the fix and an equivalent rewrite.](./assets/redhand-demo.webp)
 
-<details>
-<summary><strong>Full HD video with sound</strong> · 25 seconds</summary>
-
-https://github.com/user-attachments/assets/80b73db5-7f24-4bf3-8c3c-2a3bc63b4762
-
-The demo uses scripted edits, a real Node.js test and the Stop hook. Run `node dist/cli.js demo` from a Redhand checkout to reproduce it locally.
-
-</details>
-
 ## Install from GitHub
 
 Choose one setup per agent. **Both downloads work without npm.**
