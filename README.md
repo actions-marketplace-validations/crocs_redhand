@@ -4,19 +4,27 @@
 
 <h3 align="center">Catch coding agents weakening tests before they say “Done”.</h3>
 
-[![GitHub release](https://img.shields.io/github/v/release/crocs/redhand?color=ed534e&label=release)](https://github.com/crocs/redhand/releases/latest)
-[![CI](https://github.com/crocs/redhand/actions/workflows/ci.yml/badge.svg)](https://github.com/crocs/redhand/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-MIT-606a79)](./LICENSE)
-![Node 20+ for hooks](https://img.shields.io/badge/hooks-Node%2020%2B-367a53)
-![Zero runtime dependencies](https://img.shields.io/badge/runtime_dependencies-0-367a53)
+<p align="center">
+  <a href="https://github.com/crocs/redhand/releases/latest"><img alt="GitHub release" src="https://img.shields.io/github/v/release/crocs/redhand?color=ed534e&amp;label=release"></a>
+  <a href="https://github.com/crocs/redhand/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/crocs/redhand/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="./LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-606a79"></a>
+  <img alt="Node 20+ for hooks" src="https://img.shields.io/badge/hooks-Node%2020%2B-367a53">
+  <img alt="Zero runtime dependencies" src="https://img.shields.io/badge/runtime_dependencies-0-367a53">
+</p>
+
+<p align="center">
+  <a href="#install-from-github"><strong>Install</strong></a> &nbsp;·&nbsp;
+  <a href="#antigravity">Antigravity</a> &nbsp;·&nbsp;
+  <a href="#try-it-on-your-code">CLI</a> &nbsp;·&nbsp;
+  <a href="#what-gets-caught">Detection rules</a> &nbsp;·&nbsp;
+  <a href="./bench/README.md">Benchmarks</a>
+</p>
 
 Redhand checks the diff locally and points Claude Code, Codex, Cursor or Antigravity to the line that changed. An agent can commit a shortcut and leave a clean working tree. Redhand still sees the edit.
 
 https://github.com/user-attachments/assets/80b73db5-7f24-4bf3-8c3c-2a3bc63b4762
 
-*An expired token gets HTTP 200. In 25 seconds, watch a real Node.js test pass for the wrong reason, Redhand block the edit and the original test pass after the fix. The edits are scripted.*
-
-**[Install](#install-from-github)** · [Antigravity](#antigravity) · [CLI](#try-it-on-your-code) · [Detection rules](#what-gets-caught) · [Benchmarks](./bench/README.md)
+*An expired token gets HTTP 200. Redhand catches the weaker assertion, then the original test passes after a one-character fix. This 25-second demo uses scripted edits, a real Node.js test and the Stop hook.*
 
 ## Install from GitHub
 
@@ -82,7 +90,13 @@ node "$HOME/redhand/dist/cli.js" install --target antigravity --observe
 node "$HOME/redhand/dist/cli.js" doctor --target antigravity
 ```
 
-Restart Antigravity, review the local plugin permissions and make a normal edit. Run `node "$HOME/redhand/dist/cli.js" report` from the project to see the latest decision. To enable blocking, reinstall without `--observe`.
+Restart Antigravity, review the local plugin permissions and make a normal edit. Check the latest decision from the project directory.
+
+```sh
+node "$HOME/redhand/dist/cli.js" report
+```
+
+To enable blocking, reinstall without `--observe`.
 
 ```sh
 node "$HOME/redhand/dist/cli.js" install --target antigravity
