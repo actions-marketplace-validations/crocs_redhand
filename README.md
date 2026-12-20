@@ -1,6 +1,8 @@
-# redhand
+<p align="center">
+  <img src="./assets/redhand.webp" alt="Redhand" width="100%">
+</p>
 
-**Catch AI coding agents weakening tests before they say “Done”.** Redhand checks the diff locally and sends the file, line and rule back to Claude Code, Codex, Cursor or Antigravity.
+<h3 align="center">Catch coding agents weakening tests before they say “Done”.</h3>
 
 [![GitHub release](https://img.shields.io/github/v/release/crocs/redhand?color=ed534e&label=release)](https://github.com/crocs/redhand/releases/latest)
 [![CI](https://github.com/crocs/redhand/actions/workflows/ci.yml/badge.svg)](https://github.com/crocs/redhand/actions/workflows/ci.yml)
@@ -8,17 +10,26 @@
 ![Node 20+ for hooks](https://img.shields.io/badge/hooks-Node%2020%2B-367a53)
 ![Zero runtime dependencies](https://img.shields.io/badge/runtime_dependencies-0-367a53)
 
-[![A passing test lets an expired token through. Redhand blocks the weaker assertion. Restoring the test and fixing the boundary returns HTTP 401.](https://raw.githubusercontent.com/crocs/redhand/v1.3.0/assets/replay.svg)](https://github.com/crocs/redhand/releases/download/v1.3.0/redhand-demo.mp4)
+Redhand checks the diff locally and points Claude Code, Codex, Cursor or Antigravity to the line that changed. An agent can commit a shortcut and leave a clean working tree. Redhand still sees the edit.
 
-**[Download the skill](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-skill.zip)** · **[Download the full CLI and hooks](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-portable.zip)** · [Watch the 11-second demo](https://github.com/crocs/redhand/releases/download/v1.3.0/redhand-demo.mp4) · [Benchmarks](./bench/README.md)
+https://github.com/user-attachments/assets/80b73db5-7f24-4bf3-8c3c-2a3bc63b4762
+
+*An expired token gets HTTP 200. In 25 seconds, watch a real Node.js test pass for the wrong reason, Redhand block the edit and the original test pass after the fix. The edits are scripted.*
+
+**[Install](#install-from-github)** · [Antigravity](#antigravity) · [CLI](#try-it-on-your-code) · [Detection rules](#what-gets-caught) · [Benchmarks](./bench/README.md)
 
 ## Install from GitHub
 
-Choose one setup per agent. The skill guides a review. The full plugin adds automatic checks at Stop. **Neither needs npm.**
+Choose one setup per agent. **Both downloads work without npm.**
+
+| Setup | What you get | Requires |
+| --- | --- | --- |
+| [Review skill ↓](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-skill.zip) | Ask your agent to check whether a change still catches the original bug | An agent that reads `SKILL.md` |
+| [Portable CLI and hooks ↓](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-portable.zip) | Automatic checks at Stop, local reports and a runnable demo | Node.js 20+ |
 
 ### Skill only · no Node.js required
 
-From your project, pick the command for your agent. This uses [GitHub CLI with skill support](https://cli.github.com/manual/gh_skill_install).
+For [Antigravity](#antigravity), see the dedicated guide below. For other agents, run one of these commands from your project. This uses [GitHub CLI with skill support](https://cli.github.com/manual/gh_skill_install).
 
 ```sh
 gh skill install crocs/redhand redhand --agent codex
@@ -32,7 +43,7 @@ Add `--scope user` to make the skill available across projects. In Codex you can
 $skill-installer install https://github.com/crocs/redhand/tree/v1.4.1/skills/redhand
 ```
 
-Or extract [redhand-skill.zip](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-skill.zip) into `.agents/skills/` for Codex or `.claude/skills/` for Claude Code. The final path should end in `skills/redhand/SKILL.md`. [Read the skill](./skills/redhand/SKILL.md) before installing.
+Or extract [redhand-skill.zip](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-skill.zip) into `.agents/skills/` for Codex and Antigravity. For Claude Code, extract it into `.claude/skills/`. The final path should end in `skills/redhand/SKILL.md`. [Read the skill](./skills/redhand/SKILL.md) before installing.
 
 Try asking your agent to **use Redhand to review my diff and show one wrong result the edited tests would now accept**. The skill can review changes manually without a CLI, server or background hook.
 
@@ -52,6 +63,32 @@ codex plugin add redhand@crocs
 ```
 
 These commands use the plugin catalog in this repository. Start a new local session and review the hook definitions before trusting them. Use `/hooks` in Codex. Plugin hooks call the bundled engine with `node`. Claude Code also loads the bundled MCP server. The registry hosts declared in its manifest are for optional dependency verification, disabled by default. If your agent lacks plugin support or you want observation mode, use the [portable installer](#portable-installer).
+
+### Antigravity
+
+**For a manual review**, run this from the project root.
+
+```sh
+gh skill install crocs/redhand redhand --agent antigravity
+```
+
+Check for `.agents/skills/redhand/SKILL.md`. Open a new conversation in the Antigravity app and type `/redhand`. For a global manual install, place the `redhand` folder from the [skill ZIP](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-skill.zip) in `~/.gemini/config/skills/`.
+
+**For automatic checks**, use the full plugin instead. Extract [redhand-portable.zip](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-portable.zip) into your home directory. Open a terminal in the project you want to protect, then preview and install in observation mode.
+
+```sh
+node "$HOME/redhand/dist/cli.js" install --target antigravity --dry-run
+node "$HOME/redhand/dist/cli.js" install --target antigravity --observe
+node "$HOME/redhand/dist/cli.js" doctor --target antigravity
+```
+
+Restart Antigravity, review the local plugin permissions and make a normal edit. Run `node "$HOME/redhand/dist/cli.js" report` from the project to see the latest decision. To enable blocking, reinstall without `--observe`.
+
+```sh
+node "$HOME/redhand/dist/cli.js" install --target antigravity
+```
+
+The installer writes the skill, hooks, rules and MCP settings under `.agents/plugins/redhand/`. For all local projects, add `--scope global` to the install, doctor and uninstall commands. This uses `~/.gemini/config/plugins/redhand/`. Keep the extracted CLI in place. [Antigravity skill locations](https://antigravity.google/docs/skills/) · [Plugin locations](https://antigravity.google/docs/plugins/)
 
 ### Portable installer
 
@@ -214,6 +251,8 @@ Use an independently generated, complete manifest. If every original ID in a fil
 </details>
 
 ## What happens at Stop
+
+![A session snapshot captures the starting point. Redhand compares edits and asks for a retry when it detects a weakened test.](./assets/stop-flow.gif)
 
 1. **Record the starting point.** Git hooks for agent sessions remember the starting commit and pre-existing local edits. In plain folders Redhand uses pre-edit snapshots.
 2. **Compare the changes.** A commit made during the turn stays in scope. Redhand pairs identical test moves and uses Git rename detection for tracked moves. A missing Git base fails the check. An empty comparison prints `NO FILES`.
