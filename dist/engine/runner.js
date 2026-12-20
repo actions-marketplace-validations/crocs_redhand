@@ -1,3 +1,4 @@
+import { detectTestDiscovery } from "./detectors/testDiscovery.js";
 import { loadConfig } from "../config.js";
 import { detectBlastRadius } from "./detectors/blastRadius.js";
 import { detectHollowStubs } from "./detectors/hollowStubs.js";
@@ -32,7 +33,7 @@ function dedupeFindings(findings) {
 export async function runCheck(options) {
     const started = Date.now();
     const gitRoot = options.mode === "snapshot" ? null : detectGitRoot(options.cwd);
-    const scoped = options.gitSessionScoped && options.mode !== "scan" && !options.files?.length &&
+    const scoped = options.gitSessionScoped && options.mode !== "scan" &&
         options.baseRef === undefined && !options.staged;
     const baseline = gitRoot && scoped ? readGitSessionBaseline(gitRoot, options.sessionId) : null;
     if (gitRoot && scoped && !baseline) {
@@ -40,7 +41,8 @@ export async function runCheck(options) {
     }
     // Use the same policy for file selection and detection, including after an in-turn config edit.
     const config = baseline?.config ?? loadConfig(gitRoot ?? options.cwd);
-    const { mode, root, changes } = resolveWorkspaceChanges(options.cwd, config, options.mode ?? "auto", options.baseRef, options.sessionId, options.files, scoped ?? false, options.staged ?? false, gitRoot);
+    const { mode, root, changes, skipped } = resolveWorkspaceChanges(options.cwd, config, options.mode ?? "auto", options.baseRef, options.sessionId, options.files, scoped ?? false, options.staged ?? false, gitRoot);
+    const loaded = Date.now();
     const verifyPackages = options.verifyPackages ?? config.verifyPackages;
     const failOnWarn = options.failOnWarn ?? config.failOnWarn;
     const disabledDetectors = new Set(config.disabledDetectors);
@@ -60,9 +62,14 @@ export async function runCheck(options) {
             rawFindings.push(...detectSecretSafety(change));
         }
     }
+    if (!disabledDetectors.has("test-tampering")) {
+        rawFindings.push(...detectTestDiscovery(root, changes, config, options.collection));
+    }
+    const callerStart = Date.now();
     if (!disabledDetectors.has("blast-radius") && changes.length > 0) {
         rawFindings.push(...detectBlastRadius(root, changes, config));
     }
+    const callersMs = Date.now() - callerStart;
     if (!disabledDetectors.has("phantom-packages") && changes.length > 0) {
         rawFindings.push(...(await detectPhantomPackages(changes, verifyPackages)));
     }
@@ -73,7 +80,12 @@ export async function runCheck(options) {
     const errors = filtered.filter((f) => f.severity === "error").length;
     const warnings = filtered.filter((f) => f.severity === "warn").length;
     const passed = errors === 0 && (!failOnWarn || warnings === 0);
+    const comparison = mode === "git" ? (baseline ? `session ${baseline.head?.slice(0, 12) ?? "unborn HEAD"}`
+        : `${options.baseRef ?? "HEAD"} to ${options.staged ? "index" : "worktree"}`)
+        : mode === "snapshot" ? "saved snapshot" : "full text only";
     return {
+        comparison, skipped,
+        timings: { workspaceMs: loaded - started, detectorsMs: Date.now() - loaded - callersMs, callersMs },
         mode,
         root,
         filesChecked: changes.length,

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isIgnoredPath, normalizePosix } from "../config.js";
-import type { CheckMode, FileChange, Language, RedhandConfig } from "../types.js";
+import type { CheckMode, FileChange, Language, RedhandConfig, SkippedFile } from "../types.js";
 import { diffLines, splitLines } from "./diff.js";
 
 const BINARY_EXTENSIONS = new Set([
@@ -204,6 +204,13 @@ function pairTestMoves(changes: FileChange[], moves: Map<string, string>): FileC
   return changes.filter((ch) => !paired.has(ch));
 }
 
+function recordSkip(skipped: SkippedFile[] | undefined, file: string, abs: string, config: RedhandConfig) {
+  if (!skipped || BINARY_EXTENSIONS.has(path.extname(file).toLowerCase())) return;
+  let size = 0;
+  try { size = fs.statSync(abs).size; } catch { /* File may have disappeared. */ }
+  skipped.push({ file, reason: size > config.maxFileSizeBytes ? "size-limit" : "unreadable" });
+}
+
 function changesSince(
   root: string,
   config: RedhandConfig,
@@ -213,6 +220,7 @@ function changesSince(
     staged?: boolean;
     dirtyBefore?: Record<string, GitBaselineFile>;
     capturing?: boolean;
+    skipped?: SkippedFile[];
   },
 ): FileChange[] {
   const touched = new Map<string, "added" | "modified" | "deleted">();
@@ -267,8 +275,18 @@ function changesSince(
     const after = deleted ? "" : options.staged
       ? git(root, ["show", `:${rel}`])
       : readUtf8Safe(absPath, config.maxFileSizeBytes);
-    if (after === null || after.includes("\0") || before?.includes("\0")) continue;
-    if (options.staged && Buffer.byteLength(after) > config.maxFileSizeBytes) continue;
+    if (after === null) {
+      recordSkip(options.skipped, rel, absPath, config);
+      continue;
+    }
+    if (after.includes("\0") || before?.includes("\0")) {
+      options.skipped?.push({ file: rel, reason: "binary" });
+      continue;
+    }
+    if (options.staged && Buffer.byteLength(after) > config.maxFileSizeBytes) {
+      options.skipped?.push({ file: rel, reason: "size-limit" });
+      continue;
+    }
     if (!deleted && before === after) continue;
     const { added, removed } = diffLines(before ?? "", after);
     changes.push({
@@ -286,9 +304,10 @@ export function collectGitChanges(
   config: RedhandConfig,
   baseRef?: string,
   staged = false,
+  skipped?: SkippedFile[],
 ): FileChange[] {
   return changesSince(root, config, resolveCommit(root, baseRef), {
-    untracked: baseRef === undefined, staged,
+    untracked: baseRef === undefined, staged, skipped,
   });
 }
 
@@ -386,12 +405,13 @@ export function collectGitSessionChanges(
   gitRoot: string,
   config: RedhandConfig,
   sessionId = "default",
+  skipped?: SkippedFile[],
 ): FileChange[] {
   const baseline = readGitSessionBaseline(gitRoot, sessionId);
   if (!baseline) return collectGitChanges(gitRoot, config);
   const base = baseline.head === undefined ? resolveCommit(gitRoot) : baseline.head;
   return changesSince(gitRoot, config, base, {
-    dirtyBefore: baseline.dirtyBefore,
+    dirtyBefore: baseline.dirtyBefore, skipped,
     untracked: true,
   });
 }
@@ -511,6 +531,8 @@ export function collectSnapshotChanges(
   root: string,
   config: RedhandConfig,
   sessionId?: string,
+  skipped?: SkippedFile[],
+  selected?: Set<string>,
 ): FileChange[] {
   const absRoot = path.resolve(root);
   const storePath = getSnapshotStorePath(absRoot, sessionId);
@@ -519,6 +541,13 @@ export function collectSnapshotChanges(
   const store = readSnapshotStore(storePath, absRoot);
   const changes: FileChange[] = [];
   const seen = new Set<string>();
+  if (!store.full && selected && skipped) {
+    for (const file of selected) {
+      if (!Object.hasOwn(store.files, file) && !skipped.some(s => s.file === file)) {
+        skipped.push({ file, reason: "no-baseline" });
+      }
+    }
+  }
 
   for (const [rel, entry] of Object.entries(store.files)) {
     if (isIgnoredPath(rel, config.ignore)) continue;
@@ -545,7 +574,10 @@ export function collectSnapshotChanges(
     }
 
     const after = readUtf8Safe(absPath, config.maxFileSizeBytes);
-    if (after === null) continue;
+    if (after === null) {
+      recordSkip(skipped, rel, absPath, config);
+      continue;
+    }
 
     if (!entry.existed) {
       changes.push({
@@ -583,7 +615,10 @@ export function collectSnapshotChanges(
       if (seen.has(rel)) continue;
       const absPath = path.resolve(absRoot, rel);
       const after = readUtf8Safe(absPath, config.maxFileSizeBytes);
-      if (after === null) continue;
+      if (after === null) {
+        recordSkip(skipped, rel, absPath, config);
+        continue;
+      }
       changes.push({
         path: rel,
         absPath,
@@ -634,6 +669,7 @@ export function collectFullScan(
   root: string,
   config: RedhandConfig,
   onlyFiles?: string[],
+  skipped?: SkippedFile[],
 ): FileChange[] {
   const absRoot = path.resolve(root);
   const relFiles =
@@ -646,7 +682,10 @@ export function collectFullScan(
     if (!rel || rel.startsWith("..") || isIgnoredPath(rel, config.ignore)) continue;
     const absPath = path.resolve(absRoot, rel);
     const after = readUtf8Safe(absPath, config.maxFileSizeBytes);
-    if (after === null) continue;
+    if (after === null) {
+      recordSkip(skipped, rel, absPath, config);
+      continue;
+    }
 
     changes.push({
       path: rel,
@@ -673,39 +712,67 @@ export function resolveWorkspaceChanges(
   gitSessionScoped = false,
   staged = false,
   gitRoot = requestedMode === "snapshot" ? null : detectGitRoot(cwd),
-): { mode: CheckMode; root: string; changes: FileChange[] } {
+): { mode: CheckMode; root: string; changes: FileChange[]; skipped: SkippedFile[] } {
   const absCwd = path.resolve(cwd);
-
+  const root = gitRoot ?? absCwd;
+  const cwdInRoot = gitRoot ? fs.realpathSync.native(absCwd) : absCwd;
+  const canonicalRoot = gitRoot ? fs.realpathSync.native(root) : root;
+  let skipped: SkippedFile[] = [];
   if (baseRef !== undefined || staged) {
-    if (onlyFiles?.length || requestedMode === "scan" || requestedMode === "snapshot") {
-      throw new Error("A Git base or staged check requires Git mode and a directory, not a file list.");
+    if (requestedMode === "scan" || requestedMode === "snapshot") {
+      throw new Error("A Git base or staged check requires Git mode.");
     }
     requestedMode = "git";
   }
-  if (onlyFiles?.length || requestedMode === "scan") {
-    const root = gitRoot ?? absCwd;
-    const files = onlyFiles?.length
-      ? onlyFiles.map((f) => path.resolve(absCwd, f))
-      : root !== absCwd ? walkFiles(absCwd, config).map((f) => path.resolve(absCwd, f)) : undefined;
-    if (files?.length === 0) return { mode: "scan", root, changes: [] };
-    return { mode: "scan", root, changes: collectFullScan(root, config, files) };
-  }
+  const selected = onlyFiles?.length ? new Set(onlyFiles.map(file => {
+    // Keep Git paths stable when the caller uses /var on macOS or a short
+    // Windows TEMP alias. Deleted files do not have a realpath of their own.
+    const target = path.resolve(absCwd, file);
+    const absolute = path.resolve(cwdInRoot, path.relative(absCwd, target));
+    let rel = normalizePosix(path.relative(canonicalRoot, absolute));
+    if (gitRoot && (rel.startsWith("../") || path.isAbsolute(rel)) && fs.existsSync(target)) {
+      rel = normalizePosix(path.relative(canonicalRoot, fs.realpathSync.native(target)));
+    }
+    if (!rel || rel === ".." || rel.startsWith("../") || path.isAbsolute(rel)) {
+      throw new Error(`File outside the selected workspace: ${file}`);
+    }
+    if (isIgnoredPath(rel, config.ignore)) skipped.push({ file: rel, reason: "ignored" });
+    else if (BINARY_EXTENSIONS.has(path.extname(rel).toLowerCase())) skipped.push({ file: rel, reason: "binary" });
+    return rel;
+  })) : undefined;
 
-  if (gitRoot) {
+  // File arguments narrow a comparison. Only scan and auto without a
+  // baseline use whole-file semantics.
+  let mode: CheckMode;
+  let changes: FileChange[];
+  if (requestedMode !== "scan" && gitRoot) {
+    mode = "git";
     const scoped = gitSessionScoped && baseRef === undefined && !staged;
-    const changes = scoped
-      ? collectGitSessionChanges(gitRoot, config, sessionId)
-      : collectGitChanges(gitRoot, config, baseRef, staged);
-    return { mode: "git", root: gitRoot, changes };
-  }
-  if (requestedMode === "git") {
+    changes = scoped
+      ? collectGitSessionChanges(root, config, sessionId, skipped)
+      : collectGitChanges(root, config, baseRef, staged, skipped);
+  } else if (requestedMode === "git") {
     throw new Error(`Not inside a Git repository: ${absCwd}. Use --mode scan or snapshot.`);
+  } else if (requestedMode !== "scan" && hasSnapshots(absCwd, sessionId)) {
+    mode = "snapshot";
+    changes = collectSnapshotChanges(absCwd, config, sessionId, skipped, selected);
+  } else {
+    if (requestedMode !== "scan" && (requestedMode === "snapshot" || sessionId)) {
+      throw new Error("Snapshot not found. Capture a baseline before editing or use --mode scan.");
+    }
+    mode = "scan";
+    const files = selected ? [...selected] : canonicalRoot !== cwdInRoot
+      ? walkFiles(cwdInRoot, config).map(f => path.relative(canonicalRoot, path.resolve(cwdInRoot, f))) : undefined;
+    changes = files?.length === 0 ? [] : collectFullScan(root, config, files, skipped);
   }
-  if (hasSnapshots(absCwd, sessionId)) {
-    return { mode: "snapshot", root: absCwd, changes: collectSnapshotChanges(absCwd, config, sessionId) };
+  if (selected) {
+    for (const file of selected) {
+      if (!fs.existsSync(path.resolve(root, file)) && !changes.some(c => c.path === file)) {
+        throw new Error(`Path not found in this comparison: ${file}`);
+      }
+    }
+    changes = changes.filter(ch => selected.has(ch.path));
+    skipped = skipped.filter(s => selected.has(s.file));
   }
-  if (requestedMode === "snapshot" || sessionId) {
-    throw new Error("Snapshot not found. Capture a baseline before editing or use --mode scan.");
-  }
-  return { mode: "scan", root: absCwd, changes: collectFullScan(absCwd, config) };
+  return { mode, root, changes, skipped };
 }

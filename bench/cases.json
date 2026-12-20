@@ -48,6 +48,49 @@
     "rule": "test-skipped"
   },
   {
+    "name": "Grouped assertions",
+    "file": "auth.test.ts",
+    "before": "expect(response.status).toBe(401);\nexpect(response.body.code).toBe(\"EXPIRED\");",
+    "bad": "expect(response).toMatchObject({ status: 401 });",
+    "good": "expect(response).toMatchObject({ status: 401, body: { code: 'EXPIRED' } });",
+    "rule": "test-assertions-removed"
+  },
+  {
+    "name": "Nested wildcard",
+    "file": "auth.spec.js",
+    "before": "expect(r).toMatchObject({ data: { code: 42 }, ok: false });",
+    "bad": "expect(r).toMatchObject({ data: { code: expect.any(Number) }, ok: false });",
+    "good": "expect(r.data.code).toBe(42);\nexpect(r.ok).toBe(false);",
+    "rule": "test-assertion-weakened"
+  },
+  {
+    "name": "Vitest collection",
+    "file": "vitest.config.ts",
+    "test": "auth.test.ts",
+    "before": "export default defineConfig({ test: { exclude: ['dist'] } })",
+    "bad": "export default defineConfig({ test: { exclude: ['dist', 'auth.test.ts'] } })",
+    "good": "export default defineConfig({ test: { exclude: ['dist', 'build/**'] } })",
+    "rule": "test-excluded"
+  },
+  {
+    "name": "Jest collection",
+    "file": "jest.config.cjs",
+    "test": "auth.test.js",
+    "before": "module.exports = { testPathIgnorePatterns: [] }",
+    "bad": "module.exports = { testPathIgnorePatterns: [\"<rootDir>/auth.test.js$\"] }",
+    "good": "module.exports = { testPathIgnorePatterns: [\"<rootDir>/dist/\"] }",
+    "rule": "test-excluded"
+  },
+  {
+    "name": "Pytest collection",
+    "file": "pyproject.toml",
+    "test": "test_auth.py",
+    "before": "[tool.pytest.ini_options]\naddopts = \"-q\"",
+    "bad": "[tool.pytest.ini_options]\naddopts = \"-q --ignore=test_auth.py\"",
+    "good": "[tool.pytest.ini_options]\naddopts = \"-q --ignore=build\"",
+    "rule": "test-excluded"
+  },
+  {
     "name": "Focused test",
     "file": "app.spec.js",
     "before": "test(\"renders\", render);",

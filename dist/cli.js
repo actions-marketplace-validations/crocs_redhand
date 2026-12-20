@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { version as VERSION } from "./package.js";
 import { printDemo } from "./demo.js";
-import { readReport, formatReport } from "./hooks/report.js";
+import { clearReport, readReport, formatReport } from "./hooks/report.js";
 import { DEFAULT_CONFIG, loadConfig } from "./config.js";
 import { analyzeBlastRadius } from "./engine/detectors/blastRadius.js";
 import { runCheck } from "./engine/runner.js";
@@ -16,13 +16,13 @@ const HELP = `redhand v${VERSION} — catch AI coding agents cutting corners bef
 
 Usage:
   redhand demo                     Replay a real Stop hook in a temporary project
-  redhand [check] [dir] [options]   Verify changes (auto: Git -> snapshot -> full scan)
+  redhand [check] [path...]        Check changes in a directory or selected files
   redhand scan [path...] [options]  Scan an entire folder or specific files (no Git needed)
   redhand blast <file>              Show exported symbols and every dependent file
   redhand snapshot [dir] [--clear]  Capture or clear baseline snapshot for a non-Git folder
   redhand install [options]         Install hooks, skills, and MCP config into your agents
   redhand doctor [options]          Inspect installed hook and skill configuration
-  redhand report [dir]              Show the last hook result (--session <id> optional)
+  redhand report [dir] [--clear]    Show or clear the latest report (optional --session <id>)
   redhand uninstall [options]       Remove Redhand entries from agent settings or Git
   redhand init                      Create a starter .redhand.json config file
   redhand hook [--platform ...]     Lifecycle hook entrypoint (reads JSON on stdin)
@@ -33,6 +33,7 @@ Options:
   --base <ref>                      Git base ref for PR/branch checks (e.g. origin/main)
   --staged                         Check the Git index for a pre-commit hook
   --session <id>                   Use a named snapshot, Git hook baseline or report
+  --collection <file>              Compare collected test IDs from one trusted JSON manifest
   --format <terminal|json|sarif|md> Output format (default: terminal)
   --verify-packages                 Check newly added npm/PyPI packages against registries
   --fail-on-warn                    Exit non-zero on warnings as well as errors
@@ -58,7 +59,7 @@ const KNOWN_COMMANDS = new Set([
     "install",
     "init",
 ]);
-const VALUE_FLAGS = new Set(["mode", "base", "format", "platform", "target", "scope", "session"]);
+const VALUE_FLAGS = new Set(["mode", "base", "format", "platform", "target", "scope", "session", "collection"]);
 const BOOL_FLAGS = new Set([
     "help",
     "version",
@@ -184,7 +185,13 @@ async function main() {
     }
     if (command === "report") {
         const dir = path.resolve(positionals[0] ?? process.cwd());
-        const report = readReport(detectGitRoot(dir) ?? dir, stringFlag(flags, "session"));
+        const root = detectGitRoot(dir) ?? dir;
+        if (boolFlag(flags, "clear")) {
+            clearReport(root, stringFlag(flags, "session"));
+            process.stdout.write(json ? '{"cleared":true}\n' : "Report cleared.\n");
+            return;
+        }
+        const report = readReport(root, stringFlag(flags, "session"));
         process.stdout.write((json ? JSON.stringify(report ?? null, null, 2)
             : report ? formatReport(report) : "No hook report for this workspace yet.") + "\n");
         return;
@@ -268,8 +275,10 @@ async function main() {
         const options = { cwd: process.cwd(), target: target, scope: scope };
         if (command === "doctor") {
             const result = doctor(options);
-            const lines = result.diagnostics.map(d => `${d.target.padEnd(13)}${d.status}${d.mode ? " (" + d.mode + ")" : ""}   ${d.reason ?? d.file}`);
-            lines.push("Configuration only. Review hook trust and permissions in your agent.");
+            const lines = result.diagnostics.map(d => `${d.target.padEnd(13)}${d.status}${d.mode ? " (" + d.mode + ")" : ""}   ${d.reason ?? d.file}` +
+                (d.lastEvent ? `  last event ${d.lastEvent.event} at ${d.lastEvent.at} (v${d.lastEvent.version})`
+                    : d.target === "git" ? "" : "  no recent hook event"));
+            lines.push("Past activity does not confirm current hook trust. Review permissions in your agent.");
             process.stdout.write((json ? JSON.stringify(result, null, 2) : lines.join("\n")) + "\n");
             if (!result.diagnostics.some(d => d.status === "configured") ||
                 result.diagnostics.some(d => ["invalid", "needs-update"].includes(d.status)))
@@ -297,12 +306,13 @@ async function main() {
             if (!explicitCommand && positionals.length === 1 && /^[a-z-]+$/i.test(pos)) {
                 failCli(`Unknown command or missing path '${pos}'. Run 'redhand --help' for usage.`);
             }
-            failCli(`Path not found: ${pos}`);
+            if (!explicitCommand || isScan)
+                failCli(`Path not found: ${pos}`);
         }
     }
     if (positionals.length === 1) {
         const p = path.resolve(positionals[0]);
-        if (fs.statSync(p).isDirectory()) {
+        if (fs.existsSync(p) && fs.statSync(p).isDirectory()) {
             cwd = p;
         }
         else {
@@ -313,7 +323,7 @@ async function main() {
         explicitFiles = [];
         for (const pos of positionals) {
             const p = path.resolve(pos);
-            if (fs.statSync(p).isDirectory()) {
+            if (fs.existsSync(p) && fs.statSync(p).isDirectory()) {
                 failCli(`When passing multiple paths to '${command}', pass files rather than directories (${pos}).`);
             }
             explicitFiles.push(pos);
@@ -323,7 +333,11 @@ async function main() {
     validateChoice("mode", rawMode, VALID_MODES);
     const fmt = (stringFlag(flags, "format") ?? "terminal").toLowerCase();
     validateChoice("format", fmt, VALID_FORMATS);
+    const manifest = stringFlag(flags, "collection");
+    if (manifest && command !== "check")
+        failCli("--collection requires check.");
     const result = await runCheck({
+        collection: manifest ? JSON.parse(fs.readFileSync(manifest, "utf8")) : undefined,
         cwd,
         mode: rawMode,
         baseRef: stringFlag(flags, "base"),

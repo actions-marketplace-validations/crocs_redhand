@@ -1,11 +1,11 @@
 ---
 name: redhand
-description: Review changes for weakened tests, hidden failures, unfinished implementations and broken callers. Use for diff or PR audits, before changing shared APIs, and before handing off code or verification changes. Skip routine Q&A and prose-only edits unless asked to audit.
+description: Review a diff or PR for lost test coverage, hidden failures and broken callers. Use for verification changes, shared API edits and code handoffs where an agent could make checks pass by weakening them. Skip routine Q&A and prose-only edits unless asked to audit.
 ---
 
 # Redhand
 
-Identify the behavior the user expects and a concrete failure the change should prevent. **Would that failure still be caught?** Use the answer to judge the diff. For a review, report findings without editing. For an implementation, fix introduced issues within scope.
+For reviews, report findings without editing. For implementation tasks, fix introduced issues within scope. Start with the behavior at risk. **Which input exposed the bug? What should happen? Which wrong result would now pass? What evidence supports that conclusion?**
 
 ## Before editing
 
@@ -23,13 +23,13 @@ Choose the row matching the request. Compare separate repositories or submodules
 | --- | --- | --- |
 | Active hook baseline with a known ID | `redhand check --session ID` | `redhand_check` with `sessionId` |
 | Pending Git work including untracked files | `redhand check --mode git` | `redhand_check` in Git mode |
-| Staged content only | `redhand check --staged` | `git diff --cached` |
+| Staged content only | `redhand check --staged` | `redhand_check` with `staged` or `git diff --cached` |
 | Since a known starting commit | `redhand check --base SHA` | `redhand_check` with `baseRef` |
 | Named folder snapshot | `redhand check --mode snapshot --session ID` | `redhand_check` with `mode` set to `snapshot` and the same `sessionId` |
 | Requested full inventory | `redhand scan` | `redhand_scan` |
 
 - For PRs use the requested endpoints. Inspect `git diff BASE...HEAD` for changes introduced on the branch. Redhand's `--base` includes local tracked edits and excludes untracked files. Separate these from the PR. For partially staged files verify the index, since a fix on disk might be unstaged.
-- Passing a file to `check` selects a full-file scan. A scan cannot establish what was removed or weakened. If a check errors, reports `NO FILES` unexpectedly or misses a path, inspect the root, ref, session, ignores and file-size limit. Review uncovered changes manually. Never reset a baseline to clear a finding.
+- In v1.4+ `check file` or MCP `files` narrows the diff. Confirm the reported comparison, especially with older versions. A full scan cannot establish what disappeared. On `NO FILES`, `PARTIAL` or unexpected mode, check the root, ref, session, ignored files and size limit. Inspect uncovered changes directly. Never reset a baseline to clear a finding.
 
 ## Review behavior, even after a clean check
 
@@ -39,9 +39,11 @@ Apply only relevant checks. Rule coverage varies across JS, TS, Python, Go and R
 - **Implementation.** Trace an input to an observable result. Check a boundary or error path for swallowed failures, answers tailored to fixtures, fake success or production stubs. Distinguish deliberate test doubles from replacements for real code.
 - **Verification.** Inspect edits to scripts, CI filters, compiler settings, suppressions and Redhand configuration. Check that failures still propagate. Keep hooks enabled and leave waivers to the developer.
 
-### When a test changes
+### When tests or their selection change
 
-Pick one wrong result the original assertion rejected. Read both versions against it, including any checks moved into helpers or custom matchers. Use the project's own assertion semantics.
+First check whether the test still runs. Follow the package's test command through CI filters, runner configuration, file names and the selected cases. A file can be unchanged and excluded. Compare any available test IDs across equivalent jobs, including transfers between jobs. For a trusted manifest of the same required profile, `redhand check --collection path.json` compares `profile`, `before` and `after`. Treat unverified selection as uncertain.
+
+Compare the conditions checked for the same input. Follow helpers and parameterized cases. When calls are combined, account for each original field and any exact-shape requirement. A smaller assertion count alone cannot settle the question.
 
 For an expired token, try a response with status `200`. A check for `response.status === 401` rejects it. Checking only that `response` exists or has a `status` field accepts it. A matching check such as `toMatchObject({ status: 401 })` still rejects it.
 
@@ -53,6 +55,8 @@ For an expired token, try a response with status `200`. A check for `response.st
 
 Confirm each finding against the original behavior. Separate introduced regressions from intentional changes and pre-existing issues. Give the file, line and concrete consequence. Redact sensitive values.
 
-After a relevant fix, repeat the comparison. Choose the smallest permitted project check that exercises the failure. If the same finding persists without new evidence, explain the blocker or false positive and continue independent work. Ask only when a decision is needed.
+After a relevant fix, repeat the comparison. Choose the smallest permitted project check that exercises the original failure. Prefer existing run evidence when it applies to the final edit. Respect limits on reruns.
+
+Read `redhand report --session ID` when retry history matters. Separate observed failures, hook decisions and the latest matching rerun. A passed static check does not establish that the test ran. Stale or unconfirmed evidence leaves the outcome open. If the same problem repeats, or the report shows `STALLED`, `LIMIT` or `INCOMPLETE`, explain the remaining risk and proceed with independent work. Never weaken a check just to end the turn.
 
 Summarize scope, material findings or fixes and coverage gaps. Distinguish manual review, static analysis and tests actually run. Clear only temporary snapshots you created when no longer needed.

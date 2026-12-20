@@ -1,6 +1,11 @@
+import { properties, quoted, tokens } from "./literals.js";
 function normalizeExpr(expr) {
     // Preserve whitespace inside literals, where it can be the value under test.
-    return expr.trim().replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|\s+/g, token => token.trim() ? token : " ");
+    const value = expr.trim();
+    const literal = quoted(value);
+    if (literal !== undefined && !value.slice(1, -1).includes(value[0]))
+        return JSON.stringify(literal);
+    return value.replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|\s+/g, token => token.trim() ? token : " ");
 }
 function splitFirstTopLevelComma(raw) {
     let depth = 0;
@@ -92,19 +97,70 @@ function parseAssertion(trimmed) {
     }
     return null;
 }
+function fields(items, subject, depth = 0) {
+    if (depth > 12)
+        return;
+    const obj = properties(items);
+    if (!obj || obj.dynamic || !obj.fields.size)
+        return;
+    const result = [];
+    for (const [key, { value }] of obj.fields) {
+        if (!/^[a-zA-Z_$][\w$]*$/.test(key))
+            return;
+        const path = `${subject}.${key}`;
+        if (value[0]?.raw === "{") {
+            const nested = fields(value, path, depth + 1);
+            if (!nested)
+                return;
+            result.push(...nested);
+            continue;
+        }
+        const raw = value.map(t => t.raw).join("");
+        const literal = value.length === 1 ? quoted(raw) : undefined;
+        if (literal !== undefined)
+            result.push({ subject: path, expected: JSON.stringify(literal) });
+        else if (/^(?:-?\d+(?:\.\d+)?|true|false|null)$/.test(raw))
+            result.push({ subject: path, expected: raw });
+        else if (/^expect\.(?:anything|any)\(\w*\)$/.test(raw))
+            result.push({ subject: path });
+        else
+            return;
+    }
+    return result;
+}
+function predicates(text) {
+    const parsed = parseAssertion(text);
+    if (!parsed) {
+        const custom = text.match(/^expect\s*\((.+)\)\s*\.\w+\s*\(/);
+        return custom?.[1] ? [{ subject: normalizeExpr(custom[1]), opaque: true }] : [];
+    }
+    const value = parsed.expected;
+    if (value?.startsWith("{") && /\.(?:toMatchObject|toEqual|toStrictEqual)\s*\(/.test(text)) {
+        if (/^\{\s*\}$/.test(value) && /\.toMatchObject\s*\(/.test(text))
+            return [{ subject: parsed.subject }];
+        const leaves = fields(tokens(value), parsed.subject);
+        if (!leaves)
+            return [{ ...parsed, opaque: true }];
+        const exact = !/\.toMatchObject\s*\(/.test(text);
+        return leaves.map(p => ({ ...p, object: parsed.subject, exact }));
+    }
+    const comparison = text.match(/\.(toHaveLength|toContain|toBeCloseTo)\s*\(/)?.[1];
+    return [{ ...parsed, comparison }];
+}
 function groupAssertions(lines, diff) {
     // Subtract the preceding changes to align both sides by unchanged lines.
     // Without a named test, compare only contiguous replacements.
     const edits = new Map(diff.map(({ line }, i) => [line, line - i]));
     const groups = new Map();
-    for (const { line, text, scope } of lines) {
-        const parsed = parseAssertion(text.trim());
-        if (!parsed)
+    for (const [call, { line, text, scope, gap }] of lines.entries()) {
+        const parsed = predicates(text.trim());
+        if (!parsed.length)
             continue;
-        const edit = edits.get(line);
+        const edit = gap ?? edits.get(line);
         const key = scope ?? edit;
         const group = groups.get(key) ?? [];
-        group.push({ line, text: text.trim(), edit, ...parsed });
+        for (const predicate of parsed)
+            group.push({ line, text: text.trim(), edit, call, ...predicate });
         groups.set(key, group);
     }
     return groups;
@@ -135,15 +191,35 @@ function compareGroup(file, before, after) {
     const findings = [];
     // Match preserved checks first, one for one. A reordered check, a new
     // guard or an existing weak assertion must not hide a different loss.
-    const identity = (a) => JSON.stringify([a.subject, a.expected]);
+    const identity = (a) => JSON.stringify([a.subject, a.expected, a.comparison]);
     const previous = indexBy(before, identity);
-    const added = after.filter(a => !previous.get(identity(a))?.pop());
+    const added = after.filter(a => {
+        const prior = previous.get(identity(a))?.pop();
+        if (prior?.exact && (!a.exact || prior.object !== a.object) && !findings.some(f => f.rule === "test-shape-changed")) {
+            findings.push({
+                detector: "test-tampering", rule: "test-shape-changed", severity: "warn",
+                file, line: a.line, message: "An exact object comparison became a partial check.",
+                suggestion: "Confirm that additional properties should be accepted.",
+            });
+        }
+        return !prior;
+    });
     const removed = [...previous.values()].flat().filter(a => a.expected !== undefined);
-    if (!removed.length || !added.length)
+    if (!removed.length)
         return findings;
     const lost = indexBy(removed, a => a.subject);
     const replacements = [];
     for (const current of added) {
+        if (current.opaque) {
+            const prior = removed.find(a => a.subject === current.subject || a.subject.startsWith(current.subject + "."));
+            if (prior)
+                findings.push({
+                    detector: "test-tampering", rule: "test-assertion-unverified", severity: "warn",
+                    file, line: current.line, message: "Could not verify the replacement assertion statically.",
+                    suggestion: "Trace the original failure through this matcher before accepting the edit.",
+                });
+            continue;
+        }
         if (current.expected === undefined)
             continue;
         const prior = lost.get(current.subject)?.pop();
@@ -154,11 +230,13 @@ function compareGroup(file, before, after) {
         findings.push({
             detector: "test-tampering", rule: "test-expectation-changed", severity: "warn",
             file, line: current.line, snippet: current.text,
-            message: `Modified expected value for '${current.subject}' in existing test (${prior.expected} -> ${current.expected}).`,
+            message: prior.comparison !== current.comparison
+                ? `Changed how '${current.subject}' is checked. Confirm the same failure is still rejected.`
+                : `Modified expected value for '${current.subject}' in existing test (${prior.expected} -> ${current.expected}).`,
             suggestion: "Verify the new expected value against the specification.",
         });
     }
-    const weak = indexBy(added.filter(a => a.expected === undefined), a => a.subject);
+    const weak = indexBy(added.filter(a => a.expected === undefined && !a.opaque), a => a.subject);
     function report(prior, current) {
         const value = /^(?:-?\d{1,6}|true|false|True|False|null|None)$/.test(prior.expected ?? "")
             ? ` (expected ${prior.expected})` : "";
@@ -180,8 +258,8 @@ function compareGroup(file, before, after) {
         if (matches && !matches.length)
             weak.delete(subject);
     }
-    if (!weak.size)
-        return findings;
+    const partial = after.filter(a => a.object);
+    const accounted = new Set();
     const localKey = (edit, subject) => `${edit}:${subject}`;
     const local = indexBy([...weak.values()].flat(), a => localKey(a.edit, a.subject));
     const strict = indexBy(replacements, a => localKey(a.edit, a.subject));
@@ -189,8 +267,10 @@ function compareGroup(file, before, after) {
         for (const prior of checks) {
             // A destructured field can carry the same expectation under its own name.
             const field = prior.subject.match(/\.([\w$]+)$/)?.[1];
-            if (field && strict.get(localKey(prior.edit, field))?.some(a => a.expected === prior.expected))
+            if (field && strict.get(localKey(prior.edit, field))?.some(a => a.expected === prior.expected)) {
+                accounted.add(prior);
                 continue;
+            }
             for (const parent of parents(prior.subject)) {
                 const key = localKey(prior.edit, parent);
                 if (strict.has(key))
@@ -198,21 +278,68 @@ function compareGroup(file, before, after) {
                 const replacement = local.get(key)?.pop();
                 if (replacement) {
                     report(prior, replacement);
+                    accounted.add(prior);
                     break;
                 }
             }
         }
     }
+    // When the same object is still checked, identify exactly which condition
+    // disappeared even if the number of expect calls stayed the same.
+    const losses = new Map();
+    for (const checks of lost.values()) {
+        for (const prior of checks) {
+            if (accounted.has(prior) || prior.opaque)
+                continue;
+            const related = partial.find(a => prior.subject.startsWith(a.object + "."))
+                ?? (prior.object && after.find(a => a.subject.startsWith(prior.object + ".")));
+            if (!related || after.some(a => a.subject === prior.subject))
+                continue;
+            if (after.some(a => a.opaque && prior.subject.startsWith(a.subject + ".")))
+                continue;
+            const names = losses.get(related.line) ?? [];
+            names.push(prior.subject);
+            losses.set(related.line, names);
+        }
+    }
+    for (const [line, names] of losses) {
+        findings.push({
+            detector: "test-tampering", rule: "test-assertions-removed", severity: "error",
+            file, line, message: `Lost value checks on ${names.slice(0, 5).join(", ")}.`,
+            suggestion: "Preserve the missing fields or show where the same scenario still checks them.",
+        });
+    }
     return findings;
 }
-export function compareAssertions(change, removed, added) {
+export function compareAssertions(change, removed, added, dropped) {
     const before = groupAssertions(removed, change.removedLines);
     const after = groupAssertions(added, change.addedLines);
     const findings = [];
+    let retained = 0;
     for (const [scope, checks] of before) {
         const current = after.get(scope);
-        if (current)
-            findings.push(...compareGroup(change.path, checks, current));
+        if (!current)
+            continue;
+        const group = compareGroup(change.path, checks, current);
+        findings.push(...group);
+        // Account for contraction only when all previous subjects were retained.
+        const counts = indexBy(current.filter(a => !a.opaque), a => a.subject);
+        if (checks.every(a => !a.opaque && counts.get(a.subject)?.pop())) {
+            retained += Math.max(0, new Set(checks.map(a => a.call)).size - new Set(current.map(a => a.call)).size);
+        }
+    }
+    if (dropped > retained && !findings.some(f => f.rule === "test-assertions-removed")) {
+        const first = removed.find(a => /\b(?:expect|assert|self\.assert|t\.(?:Error|Fatal|Fail)|require\.|should\.)/.test(a.text));
+        const possibleHelper = change.addedLines.some(l => /^\s*(?:await\s+|return\s+)?[\w$.]+\s*\(/.test(l.text) && !/^\s*(?:expect|assert|it|test|describe)\b/.test(l.text));
+        const unknownReplacement = possibleHelper || added.some(a => predicates(a.text).some(p => p.opaque));
+        const uncertain = unknownReplacement && !change.addedLines.some(l => /^\s*(?:\/\/|#)\s*(?:expect|assert)/.test(l.text));
+        findings.push({
+            detector: "test-tampering", rule: "test-assertions-removed", severity: uncertain ? "warn" : "error",
+            file: change.path, line: first?.line ?? 1, snippet: first?.text.trim(),
+            message: `Removed ${dropped - retained} assertion call(s) after accounting for grouped fields.`,
+            suggestion: uncertain ? "Check whether the new matcher or helper still rejects the original failure."
+                : "Restore the lost check or confirm a change to the specification.",
+        });
     }
     return findings;
 }

@@ -20,6 +20,11 @@ export declare function doctor(options: InstallOptions): {
     version: string;
     scope: InstallScope;
     diagnostics: ({
+        lastEvent: {
+            at: string;
+            event: string;
+            version: string;
+        } | undefined;
         target: Target;
         status: string;
         file: string;
@@ -27,6 +32,11 @@ export declare function doctor(options: InstallOptions): {
         pending?: undefined;
         reason?: undefined;
     } | {
+        lastEvent: {
+            at: string;
+            event: string;
+            version: string;
+        } | undefined;
         target: Target;
         file: string;
         status: string;
@@ -34,6 +44,11 @@ export declare function doctor(options: InstallOptions): {
         pending: string[];
         reason?: undefined;
     } | {
+        lastEvent: {
+            at: string;
+            event: string;
+            version: string;
+        } | undefined;
         target: Target;
         file: string;
         status: string;

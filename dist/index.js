@@ -4,6 +4,7 @@ export { analyzeBlastRadius, buildWorkspaceResolver, detectBlastRadius, parseJso
 export { detectHollowStubs } from "./engine/detectors/hollowStubs.js";
 export { detectPhantomPackages } from "./engine/detectors/phantomPackages.js";
 export { detectSecretSafety } from "./engine/detectors/secretSafety.js";
+export { detectTestDiscovery } from "./engine/detectors/testDiscovery.js";
 export { detectTestTampering } from "./engine/detectors/testTampering.js";
 export { detectTypeMuzzling } from "./engine/detectors/typeMuzzling.js";
 export { runCheck } from "./engine/runner.js";

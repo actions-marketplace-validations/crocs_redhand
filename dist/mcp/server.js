@@ -18,6 +18,8 @@ const TOOLS = [
                     enum: ["auto", "git", "snapshot", "scan"],
                     description: "Comparison mode. 'auto' picks Git diff, then snapshots, then full scan.",
                 },
+                files: { type: "array", items: { type: "string" }, description: "Limit the comparison to these paths." },
+                staged: { type: "boolean", description: "Check only the Git index." },
                 baseRef: { type: "string", description: "Optional Git base ref (e.g. 'main' or 'HEAD~1')." },
                 sessionId: { type: "string", description: "Use a named snapshot or a Git hook session baseline." },
                 verifyPackages: {
@@ -105,6 +107,8 @@ export async function handleMcpRequest(req) {
                 const result = await runCheck({
                     cwd,
                     mode,
+                    files: Array.isArray(args.files) ? args.files.filter((v) => typeof v === "string") : undefined,
+                    staged: args.staged === true,
                     baseRef: typeof args.baseRef === "string" ? args.baseRef : undefined,
                     sessionId: typeof args.sessionId === "string" ? args.sessionId : undefined,
                     gitSessionScoped: Boolean(args.sessionId),

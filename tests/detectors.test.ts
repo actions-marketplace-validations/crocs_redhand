@@ -58,6 +58,23 @@ describe("diffLines", () => {
 });
 
 describe("detectTestTampering", () => {
+  it("distinguishes lost object fields, exact shapes and opaque matchers", () => {
+    const check = (before: string, after: string) => detectTestTampering(makeChange("auth.test.ts", after, before));
+    const original = 'expect(r).toMatchObject({status: 401, body: {code: "EXPIRED"}});';
+    const lost = check(original, 'expect(r).toMatchObject({status: 401});');
+    assert.equal(lost[0]?.severity, "error");
+    assert.match(lost[0]!.message, /body\.code/);
+    const field = '  body: { code: "EXPIRED" },\n';
+    const multiline = "expect(r).toMatchObject({\n  status: 401,\n" + field + "});";
+    const shorter = multiline.replace(field, "");
+    assert.equal(check(multiline, shorter)[0]?.severity, "error");
+    assert.deepEqual(check(shorter, multiline), []);
+    assert.equal(check(original.replace("toMatchObject", "toEqual"), original)[0]?.severity, "warn");
+    assert.equal(check(original, "expect(r).toRejectExpired();")[0]?.severity, "warn");
+    assert.equal(check(original, "checkExpired(r);")[0]?.severity, "warn");
+    assert.equal(check(original, "")[0]?.severity, "error");
+  });
+
   it("follows a checked field but allows precise property checks and unrelated subjects", () => {
     const before = "expect(response.status).toBe(401);";
     const check = (after: string) => detectTestTampering(makeChange("auth.test.ts", after, before));

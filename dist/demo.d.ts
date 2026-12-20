@@ -21,6 +21,13 @@ export declare function runDemo(): Promise<{
     shortcut: string;
     broken: string;
     repaired: string;
+    report: import("./hooks/report.js").Report;
+    refactor: string;
+    equivalent: {
+        status: number;
+        passed: boolean;
+    };
+    refactorStop: number;
     stop: number;
     retry: number;
 }>;

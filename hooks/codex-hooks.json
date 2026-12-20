@@ -21,6 +21,27 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx -y redhand hook --platform codex"
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx -y redhand hook --platform codex"
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

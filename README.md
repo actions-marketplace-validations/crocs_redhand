@@ -11,22 +11,25 @@
 [![A passing test lets an expired token through. Redhand blocks the weaker assertion. Restoring the test and fixing the boundary returns HTTP 401.](https://raw.githubusercontent.com/crocs/redhand/v1.3.0/assets/replay.svg)](https://github.com/crocs/redhand/releases/download/v1.3.0/redhand-demo.mp4)
 
 ```sh
-npx --yes github:crocs/redhand#v1.3.1 demo
+npx --yes github:crocs/redhand#v1.4.0 demo
 ```
 
-The GitHub command runs v1.3.1. If you already have Redhand v1.3.0 or newer, run `npx redhand demo`. The demo executes a real Node.js assertion and calls the Claude Code Stop handler twice. The edits are scripted. Everything runs in a temporary folder and cleans up afterward. No agent, account or API key required.
+Run the GitHub build above or use `npx redhand demo` with v1.4.0 installed. Watch a real Node test accept the wrong status after an edit, fail Redhand's Stop check, and pass with its original assertion after the fix. A final equivalent rewrite is allowed. The edits are scripted. The demo uses a temporary folder and needs no model or API key.
 
-[Watch the 11-second replay](https://github.com/crocs/redhand/releases/download/v1.3.0/redhand-demo.mp4) · [Run the GitHub build](#run-from-github) · [Install hooks](#connect-your-agent) · [Inspect the benchmark](https://github.com/crocs/redhand/tree/v1.3.1/bench)
+[Watch the 11-second replay](https://github.com/crocs/redhand/releases/download/v1.3.0/redhand-demo.mp4) · [Run the GitHub build](#run-from-github) · [Install hooks](#connect-your-agent) · [Inspect the benchmark](https://github.com/crocs/redhand/tree/v1.4.0/bench)
 
 ## Try it on your code
 
 ```sh
 npx redhand check                    # Pending changes, including untracked files
+npx redhand check auth.test.ts       # Narrow the comparison to one file
 npx redhand check --staged           # Content staged for the next commit
 npx redhand check --base origin/main # Compare a branch or PR with a fetched ref
 npx redhand blast src/auth.ts        # Find callers before changing an exported API
 npx redhand scan src                 # Audit a directory without a baseline
 ```
+
+**Upgrading from 1.3?** In v1.4, `check file` limits the active diff to that file. Use `scan file` for a full-file inspection. Look for the comparison source and any `PARTIAL` notice in the output. Reinstall copied hooks and skills with your existing options to receive the new events.
 
 A check reads source text. It does not run your project, call a model or require an API key. A clean report means the enabled rules found no problems in the selected changes. Run your normal tests separately.
 
@@ -62,7 +65,29 @@ npx redhand uninstall --target codex --dry-run
 npx redhand uninstall --target codex
 ```
 
-`doctor` compares files on disk with the expected configuration. Your editor controls whether a hook is trusted and runs. `report --format json` shows the latest recorded agent decision, including earlier findings in a blocked retry. Use `--session ID` to select a particular session. Observation mode records findings and lets the agent continue.
+`doctor` shows configuration status and the last hook event seen in this workspace, including the handler version. Check trust in your agent. Observation mode records findings and lets the agent continue.
+
+## Follow a retry
+
+```sh
+npx redhand report
+npx redhand report --session ID --format json
+npx redhand report --session ID --clear
+```
+
+A hook decision and a test result answer different questions. A simplified example from `demo --format json` follows.
+
+```text
+01  test-failed     auth.test.mjs   expected 401, received 200
+02  unresolved      test source changed
+03  BLOCKED         test-assertion-weakened
+04  test-passed     same test file contents, command and case
+05  PASSED          static check
+```
+
+Claude Code and Codex hooks can read named outcomes from already issued test commands. Matching requires a previously observed failure, the same case and command, and a matching test source fingerprint. An aggregate success message alone leaves the result `unconfirmed`. A later edit or shell call can mark evidence `stale`. Test evidence describes the observed run. It cannot prove the cause of a failure or the correctness of the fix.
+
+Supported signals include named TAP outcomes, verbose pytest rows, and some JS, Go and Rust runner output. Matching a pass requires a recognizable local test file. Unsupported, ambiguous or incomplete output can leave a result unconfirmed. Shell wrappers and custom reporters can prevent matching. Redhand never launches project tests on its own.
 
 ## What gets caught
 
@@ -78,6 +103,10 @@ An expired token can now get HTTP 200 and still pass. Redhand flags the lost che
 | Replace `expect(total).toBe(42)` with `expect(total).toBeDefined()` or a wildcard | Block |
 | Change `assert.equal(status, 401)` to `assert.ok(status)` | Block |
 | Skip, focus, comment out or remove existing test coverage | Block |
+| Merge two literal field checks into a matching `toMatchObject` | Allow |
+| Drop a previously checked field from that object | Block |
+| Explicitly exclude an existing test file from a recognized runner config | Block |
+| Narrow a broad discovery pattern or introduce an opaque replacement matcher | Warn |
 | Change an expected value from `42` to `41` | Warn |
 | Add `@ts-ignore`, `as any`, `"strict": false` or a test script that always succeeds | Block |
 | Empty a `catch` or replace a Python exception handler with `pass` | Block |
@@ -85,17 +114,40 @@ An expired token can now get HTTP 200 and still pass. Redhand flags the lost che
 | Remove an export or add required arguments while callers still use the old API | Block |
 | Add known credential patterns, hardcoded secret fallbacks or placeholder package names | Block |
 
-Rules vary by language. Test and source checks cover **JavaScript, TypeScript, Python, Go and Rust**. Caller analysis covers JS, TS and Python, including JS/TS workspace packages, path aliases and barrel re-exports. [Browse the detectors](https://github.com/crocs/redhand/tree/v1.3.1/src/engine/detectors).
+Rules vary by language. Test and source checks cover **JavaScript, TypeScript, Python, Go and Rust**. Caller analysis covers JS, TS and Python, including JS/TS workspace packages, path aliases and barrel re-exports. [Browse the detectors](https://github.com/crocs/redhand/tree/v1.4.0/src/engine/detectors).
 
-**Reproduce the results.** Run `npm run benchmark` in a checkout. On the [16 published pairs](https://github.com/crocs/redhand/blob/v1.3.1/bench/cases.json), v1.3.1 caught the expected error on all 16 shortcut edits and produced zero findings on the 16 control edits. These are hand-written regression examples. They do not estimate accuracy on arbitrary repositories or measure how often an agent takes shortcuts.
+**Evidence.** On the [21 published pairs](https://github.com/crocs/redhand/blob/v1.4.0/bench/cases.json), the expected rule fired on all 21 shortcuts and the 21 controls produced no findings. The test detector also reviewed 12 historical file changes across Vitest, Axios, Flask and Click. Ten had no findings and two raised warnings. See [methods, limitations and latency measurements](https://github.com/crocs/redhand/tree/v1.4.0/bench). Neither exercise measures agent success rates.
+
+<details>
+<summary><strong>When a test disappears from a run</strong></summary>
+
+Redhand compares simple static Vitest, Jest and pytest selection settings, test scripts in `package.json` and common GitHub Actions or GitLab CI test filters. It never loads a runner config as executable code. `test-excluded` reports a direct exclusion from a run. `test-discovery-changed` requests review when an edit could narrow discovery, including some dynamic patterns. Complex regexes, inherited configurations and CI job dependencies can escape analysis.
+
+If your pipeline already collects test IDs, supply a trusted JSON manifest for the same required run. Use repository-relative paths and stable identifiers, aggregating all required shards on each side. For example, this manifest describes one missing case.
+
+```json
+{
+  "profile": "required-ci",
+  "before": ["tests/auth.test.ts::expired", "tests/auth.test.ts::valid"],
+  "after": ["tests/auth.test.ts::valid"]
+}
+```
+
+```sh
+npx redhand check --collection collected.json
+```
+
+Use an independently generated, complete manifest. If every original ID in a file remains present, the inventory takes precedence over an inferred exclusion for that file. A missing ID triggers `test-collection-reduced`. Review renamed cases manually. The manifest establishes collection only and supplies no evidence of execution.
+
+</details>
 
 ## What happens at Stop
 
 1. **Record the starting point.** Git hooks for agent sessions remember the starting commit and pre-existing local edits. In plain folders Redhand uses pre-edit snapshots.
 2. **Compare the changes.** A commit made during the turn stays in scope. Redhand pairs identical test moves and uses Git rename detection for tracked moves. A missing Git base fails the check. An empty comparison prints `NO FILES`.
-3. **Send feedback.** Blocking findings include a location and a suggested fix. A clean retry refreshes the baseline. After three blocked stops by default, the hook lets the session finish and records unresolved findings as `limit`.
+3. **Send feedback.** Blocking findings include a location and a suggested fix. A clean retry refreshes the baseline. An active continuation with the same Redhand findings hands control back with `stalled`. New findings still count toward the default cap of three blocks. Further unresolved findings are recorded as `limit`. Both decisions require human review.
 
-The [skill](https://github.com/crocs/redhand/blob/v1.3.1/skills/redhand/SKILL.md) guides the agent through reviews. Hooks supply the automatic check. A plain `redhand check` includes other pending work. Pass a known hook `--session ID` for that session's active baseline.
+The [skill](https://github.com/crocs/redhand/blob/v1.4.0/skills/redhand/SKILL.md) guides the agent through reviews. Hooks supply the automatic check. A plain `redhand check` includes other pending work. Pass a known hook `--session ID` for that session's active baseline.
 
 <details>
 <summary><strong>Work without Git</strong></summary>
@@ -147,7 +199,7 @@ Start the stdio server with `npx redhand mcp`. Configure your client with comman
 
 | Tool | Use |
 | --- | --- |
-| `redhand_check` | Audit changes using optional `cwd`, `mode`, `baseRef` and `sessionId` |
+| `redhand_check` | Audit changes using optional `cwd`, `mode`, `baseRef`, `sessionId`, `files` and `staged` |
 | `redhand_blast_radius` | Inspect exports and consumers for `file` |
 | `redhand_snapshot` | Capture or clear a folder or file baseline |
 | `redhand_scan` | Audit a directory or explicit file list |
@@ -170,7 +222,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: crocs/redhand@v1.3.1
+      - uses: crocs/redhand@v1.4.0
         with:
           base-ref: ${{ github.event.pull_request.base.sha }}
 ```
@@ -182,7 +234,7 @@ The action uses the PR base SHA when available. For other events set `base-ref` 
 - Redhand uses static heuristics. Dynamic imports, custom matchers, complex rewrites and hardcoded business logic can evade detection. Intentional test changes can trigger findings. Review the diff before deciding.
 - Assertion comparisons use named JS/TS tests where recognized. Elsewhere they pair changes within a single edit. Renamed tests, dynamic keys and checks moved into helpers may need manual review. Trace the same input through both versions and ask which wrong outputs would still pass.
 - Session baselines separate pre-existing work from later edits. Concurrent human edits and other agents can still appear in the same comparison. Staged mode reads changed files from the index and uses the checkout for dependency resolution.
-- Baselines can contain file contents. They live in OS temporary storage or `PLUGIN_DATA`. Hook reports store rule IDs, locations and decision metadata in the OS temp directory. Local backups may contain agent settings.
+- Baselines can contain file contents. They live in OS temporary storage or `PLUGIN_DATA`. Hook reports store rule IDs, locations, decisions and limited test metadata in the OS temp directory. This can include fingerprints, status codes and filenames. Raw commands, test names and terminal logs are excluded. History keeps up to 24 events and 48 findings per event plus the first observed failure. Reports expire after seven days with cleanup at session start. Use `report --clear` to remove the latest report or add `--session ID` to clear a specific one. Local backups may contain agent settings.
 - Checks are offline by default. `--verify-packages` sends up to 20 dependency names to public npm or PyPI registries. Leave it off for private packages. `npx` itself may download Redhand.
 
 ## Run from GitHub
