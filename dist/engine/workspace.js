@@ -200,6 +200,16 @@ function pairTestMoves(changes, moves) {
     }
     return changes.filter((ch) => !paired.has(ch));
 }
+function recordSkip(skipped, file, abs, config) {
+    if (!skipped || BINARY_EXTENSIONS.has(path.extname(file).toLowerCase()))
+        return;
+    let size = 0;
+    try {
+        size = fs.statSync(abs).size;
+    }
+    catch { /* File may have disappeared. */ }
+    skipped.push({ file, reason: size > config.maxFileSizeBytes ? "size-limit" : "unreadable" });
+}
 function changesSince(root, config, commit, options) {
     const touched = new Map();
     const moves = new Map();
@@ -256,10 +266,18 @@ function changesSince(root, config, commit, options) {
         const after = deleted ? "" : options.staged
             ? git(root, ["show", `:${rel}`])
             : readUtf8Safe(absPath, config.maxFileSizeBytes);
-        if (after === null || after.includes("\0") || before?.includes("\0"))
+        if (after === null) {
+            recordSkip(options.skipped, rel, absPath, config);
             continue;
-        if (options.staged && Buffer.byteLength(after) > config.maxFileSizeBytes)
+        }
+        if (after.includes("\0") || before?.includes("\0")) {
+            options.skipped?.push({ file: rel, reason: "binary" });
             continue;
+        }
+        if (options.staged && Buffer.byteLength(after) > config.maxFileSizeBytes) {
+            options.skipped?.push({ file: rel, reason: "size-limit" });
+            continue;
+        }
         if (!deleted && before === after)
             continue;
         const { added, removed } = diffLines(before ?? "", after);
@@ -272,9 +290,9 @@ function changesSince(root, config, commit, options) {
     }
     return options.capturing ? changes : pairTestMoves(changes, moves);
 }
-export function collectGitChanges(root, config, baseRef, staged = false) {
+export function collectGitChanges(root, config, baseRef, staged = false, skipped) {
     return changesSince(root, config, resolveCommit(root, baseRef), {
-        untracked: baseRef === undefined, staged,
+        untracked: baseRef === undefined, staged, skipped,
     });
 }
 function getGitBaselinePath(root, sessionId = "default") {
@@ -342,13 +360,13 @@ export function clearGitSessionBaseline(gitRoot, sessionId = "default") {
         fs.rmSync(p, { force: true });
     }
 }
-export function collectGitSessionChanges(gitRoot, config, sessionId = "default") {
+export function collectGitSessionChanges(gitRoot, config, sessionId = "default", skipped) {
     const baseline = readGitSessionBaseline(gitRoot, sessionId);
     if (!baseline)
         return collectGitChanges(gitRoot, config);
     const base = baseline.head === undefined ? resolveCommit(gitRoot) : baseline.head;
     return changesSince(gitRoot, config, base, {
-        dirtyBefore: baseline.dirtyBefore,
+        dirtyBefore: baseline.dirtyBefore, skipped,
         untracked: true,
     });
 }
@@ -434,7 +452,7 @@ export function clearSnapshots(root, sessionId) {
         fs.rmSync(storePath, { force: true });
     }
 }
-export function collectSnapshotChanges(root, config, sessionId) {
+export function collectSnapshotChanges(root, config, sessionId, skipped, selected) {
     const absRoot = path.resolve(root);
     const storePath = getSnapshotStorePath(absRoot, sessionId);
     if (!fs.existsSync(storePath))
@@ -442,6 +460,13 @@ export function collectSnapshotChanges(root, config, sessionId) {
     const store = readSnapshotStore(storePath, absRoot);
     const changes = [];
     const seen = new Set();
+    if (!store.full && selected && skipped) {
+        for (const file of selected) {
+            if (!Object.hasOwn(store.files, file) && !skipped.some(s => s.file === file)) {
+                skipped.push({ file, reason: "no-baseline" });
+            }
+        }
+    }
     for (const [rel, entry] of Object.entries(store.files)) {
         if (isIgnoredPath(rel, config.ignore))
             continue;
@@ -466,8 +491,10 @@ export function collectSnapshotChanges(root, config, sessionId) {
             continue;
         }
         const after = readUtf8Safe(absPath, config.maxFileSizeBytes);
-        if (after === null)
+        if (after === null) {
+            recordSkip(skipped, rel, absPath, config);
             continue;
+        }
         if (!entry.existed) {
             changes.push({
                 path: rel,
@@ -503,8 +530,10 @@ export function collectSnapshotChanges(root, config, sessionId) {
                 continue;
             const absPath = path.resolve(absRoot, rel);
             const after = readUtf8Safe(absPath, config.maxFileSizeBytes);
-            if (after === null)
+            if (after === null) {
+                recordSkip(skipped, rel, absPath, config);
                 continue;
+            }
             changes.push({
                 path: rel,
                 absPath,
@@ -548,7 +577,7 @@ export function walkFiles(root, config) {
     visit(absRoot);
     return results;
 }
-export function collectFullScan(root, config, onlyFiles) {
+export function collectFullScan(root, config, onlyFiles, skipped) {
     const absRoot = path.resolve(root);
     const relFiles = onlyFiles && onlyFiles.length > 0
         ? onlyFiles.map((f) => normalizePosix(path.isAbsolute(f) ? path.relative(absRoot, f) : f))
@@ -559,8 +588,10 @@ export function collectFullScan(root, config, onlyFiles) {
             continue;
         const absPath = path.resolve(absRoot, rel);
         const after = readUtf8Safe(absPath, config.maxFileSizeBytes);
-        if (after === null)
+        if (after === null) {
+            recordSkip(skipped, rel, absPath, config);
             continue;
+        }
         changes.push({
             path: rel,
             absPath,
@@ -576,36 +607,69 @@ export function collectFullScan(root, config, onlyFiles) {
 }
 export function resolveWorkspaceChanges(cwd, config, requestedMode = "auto", baseRef, sessionId, onlyFiles, gitSessionScoped = false, staged = false, gitRoot = requestedMode === "snapshot" ? null : detectGitRoot(cwd)) {
     const absCwd = path.resolve(cwd);
+    const root = gitRoot ?? absCwd;
+    const cwdInRoot = gitRoot ? fs.realpathSync.native(absCwd) : absCwd;
+    const canonicalRoot = gitRoot ? fs.realpathSync.native(root) : root;
+    let skipped = [];
     if (baseRef !== undefined || staged) {
-        if (onlyFiles?.length || requestedMode === "scan" || requestedMode === "snapshot") {
-            throw new Error("A Git base or staged check requires Git mode and a directory, not a file list.");
+        if (requestedMode === "scan" || requestedMode === "snapshot") {
+            throw new Error("A Git base or staged check requires Git mode.");
         }
         requestedMode = "git";
     }
-    if (onlyFiles?.length || requestedMode === "scan") {
-        const root = gitRoot ?? absCwd;
-        const files = onlyFiles?.length
-            ? onlyFiles.map((f) => path.resolve(absCwd, f))
-            : root !== absCwd ? walkFiles(absCwd, config).map((f) => path.resolve(absCwd, f)) : undefined;
-        if (files?.length === 0)
-            return { mode: "scan", root, changes: [] };
-        return { mode: "scan", root, changes: collectFullScan(root, config, files) };
-    }
-    if (gitRoot) {
+    const selected = onlyFiles?.length ? new Set(onlyFiles.map(file => {
+        // Keep Git paths stable when the caller uses /var on macOS or a short
+        // Windows TEMP alias. Deleted files do not have a realpath of their own.
+        const target = path.resolve(absCwd, file);
+        const absolute = path.resolve(cwdInRoot, path.relative(absCwd, target));
+        let rel = normalizePosix(path.relative(canonicalRoot, absolute));
+        if (gitRoot && (rel.startsWith("../") || path.isAbsolute(rel)) && fs.existsSync(target)) {
+            rel = normalizePosix(path.relative(canonicalRoot, fs.realpathSync.native(target)));
+        }
+        if (!rel || rel === ".." || rel.startsWith("../") || path.isAbsolute(rel)) {
+            throw new Error(`File outside the selected workspace: ${file}`);
+        }
+        if (isIgnoredPath(rel, config.ignore))
+            skipped.push({ file: rel, reason: "ignored" });
+        else if (BINARY_EXTENSIONS.has(path.extname(rel).toLowerCase()))
+            skipped.push({ file: rel, reason: "binary" });
+        return rel;
+    })) : undefined;
+    // File arguments narrow a comparison. Only scan and auto without a
+    // baseline use whole-file semantics.
+    let mode;
+    let changes;
+    if (requestedMode !== "scan" && gitRoot) {
+        mode = "git";
         const scoped = gitSessionScoped && baseRef === undefined && !staged;
-        const changes = scoped
-            ? collectGitSessionChanges(gitRoot, config, sessionId)
-            : collectGitChanges(gitRoot, config, baseRef, staged);
-        return { mode: "git", root: gitRoot, changes };
+        changes = scoped
+            ? collectGitSessionChanges(root, config, sessionId, skipped)
+            : collectGitChanges(root, config, baseRef, staged, skipped);
     }
-    if (requestedMode === "git") {
+    else if (requestedMode === "git") {
         throw new Error(`Not inside a Git repository: ${absCwd}. Use --mode scan or snapshot.`);
     }
-    if (hasSnapshots(absCwd, sessionId)) {
-        return { mode: "snapshot", root: absCwd, changes: collectSnapshotChanges(absCwd, config, sessionId) };
+    else if (requestedMode !== "scan" && hasSnapshots(absCwd, sessionId)) {
+        mode = "snapshot";
+        changes = collectSnapshotChanges(absCwd, config, sessionId, skipped, selected);
     }
-    if (requestedMode === "snapshot" || sessionId) {
-        throw new Error("Snapshot not found. Capture a baseline before editing or use --mode scan.");
+    else {
+        if (requestedMode !== "scan" && (requestedMode === "snapshot" || sessionId)) {
+            throw new Error("Snapshot not found. Capture a baseline before editing or use --mode scan.");
+        }
+        mode = "scan";
+        const files = selected ? [...selected] : canonicalRoot !== cwdInRoot
+            ? walkFiles(cwdInRoot, config).map(f => path.relative(canonicalRoot, path.resolve(cwdInRoot, f))) : undefined;
+        changes = files?.length === 0 ? [] : collectFullScan(root, config, files, skipped);
     }
-    return { mode: "scan", root: absCwd, changes: collectFullScan(absCwd, config) };
+    if (selected) {
+        for (const file of selected) {
+            if (!fs.existsSync(path.resolve(root, file)) && !changes.some(c => c.path === file)) {
+                throw new Error(`Path not found in this comparison: ${file}`);
+            }
+        }
+        changes = changes.filter(ch => selected.has(ch.path));
+        skipped = skipped.filter(s => selected.has(s.file));
+    }
+    return { mode, root, changes, skipped };
 }

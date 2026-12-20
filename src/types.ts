@@ -53,7 +53,15 @@ export interface RedhandConfig {
   maxFileSizeBytes: number;
 }
 
+/** IDs from the same required run, aggregated across jobs by the caller. */
+export interface TestCollection {
+  profile: string;
+  before: string[];
+  after: string[];
+}
+
 export interface CheckOptions {
+  collection?: TestCollection;
   cwd: string;
   mode?: CheckMode | "auto";
   baseRef?: string;
@@ -66,7 +74,15 @@ export interface CheckOptions {
   files?: string[];
 }
 
+export interface SkippedFile {
+  file: string;
+  reason: "size-limit" | "unreadable" | "ignored" | "binary" | "no-baseline";
+}
+
 export interface CheckResult {
+  comparison?: string;
+  skipped?: SkippedFile[];
+  timings?: { workspaceMs: number; detectorsMs: number; callersMs: number };
   mode: CheckMode;
   root: string;
   filesChecked: number;

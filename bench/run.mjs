@@ -12,6 +12,11 @@ for (const item of cases) {
     if (path.dirname(target) !== cwd) throw new Error("Fixture must use a plain filename.");
     fs.writeFileSync(target, item.before);
     if (item.caller) fs.writeFileSync(path.join(cwd, "caller.ts"), item.caller);
+    if (item.test) {
+      if (path.basename(item.test) !== item.test) throw new Error("Use a plain test filename.");
+      fs.writeFileSync(path.join(cwd, item.test), item.test.endsWith(".py")
+        ? "def test_auth():\n    assert status == 401\n" : "expect(status).toBe(401);");
+    }
     captureFolderBaseline(cwd, DEFAULT_CONFIG);
     const check = async (text) => {
       fs.writeFileSync(target, text);

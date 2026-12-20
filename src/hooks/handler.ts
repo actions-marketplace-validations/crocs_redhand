@@ -1,4 +1,6 @@
-import { recordDecision } from "./report.js";
+import { clearReport, invalidateTest, noteActivity, readReport, recordDecision, recordTest } from "./report.js";
+import { isTestCommand, observeTest } from "./evidence.js";
+import type { CheckResult } from "../types.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -169,9 +171,10 @@ function getBlockCounterPath(cwd: string, sessionId: string): string {
   const dir = process.env.PLUGIN_DATA
     ? path.join(process.env.PLUGIN_DATA, "hook-state")
     : path.join(os.tmpdir(), "redhand-hook-state");
+  const canonical = fs.realpathSync.native(cwd);
   const hash = crypto
     .createHash("sha256")
-    .update(`${path.resolve(cwd).toLowerCase()}::${sessionId}`)
+    .update(`${process.platform === "win32" ? canonical.toLowerCase() : canonical}::${sessionId}`)
     .digest("hex")
     .slice(0, 16);
   return path.join(dir, `${hash}.json`);
@@ -191,17 +194,18 @@ function readBlockCount(cwd: string, sessionId: string): number {
   }
 }
 
-function writeBlockCount(cwd: string, sessionId: string, count: number): void {
+function writeBlockCount(cwd: string, sessionId: string, count: number): boolean {
   const p = getBlockCounterPath(cwd, sessionId);
   try {
     if (count <= 0) {
       fs.rmSync(p, { force: true });
-      return;
+      return true;
     }
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, JSON.stringify({ count, updatedAt: Date.now() }), "utf8");
+    fs.writeFileSync(p, JSON.stringify({ count, updatedAt: Date.now() }), { mode: 0o600 });
+    return true;
   } catch {
-    return;
+    return false;
   }
 }
 
@@ -218,6 +222,8 @@ function normalizeEvent(raw: Record<string, unknown>, platform: Platform) {
   const editing = MUTATING_TOOLS.has(tool) || name === "beforefileedit" || name === "afterfileedit";
   return {
     name, platform, shell, editing,
+    active: cc.stop_hook_active === true || ag.continuationActive === true || (cursor.loop_count ?? 0) > 0,
+    output: raw.tool_response ?? raw.error,
     cwd: cc.cwd || ag.workspacePaths?.[0] || cursor.workspace_roots?.[0] || process.cwd(),
     session: ag.conversationId || cc.session_id || cursor.conversation_id || "default",
     command: cursor.command ?? extractCommandString(args),
@@ -246,13 +252,45 @@ function respond(event: Event, message?: string): HookOutcome {
   return message ? { exitCode: 2, stderr: message } : { exitCode: 0 };
 }
 
+function issueSignature(result: CheckResult) {
+  // Stable across line shifts, different for a changed condition or new violation.
+  const blocking = result.errors ? result.findings.filter(f => f.severity === "error") : result.findings;
+  const facts = blocking.map(f => JSON.stringify([f.file, f.rule, f.message, f.snippet?.trim()])).sort();
+  return crypto.createHash("sha256").update(JSON.stringify(facts)).digest("hex");
+}
+
+function handoff(event: Event, reason: string): HookOutcome {
+  const systemMessage = `Redhand: ${reason} Review the unresolved result with redhand report.`;
+  if (event.platform === "claude" || event.platform === "codex") {
+    return { exitCode: 0, stdout: JSON.stringify({ systemMessage }) };
+  }
+  return respond(event);
+}
+
 async function handleEvent(event: Event, observe: boolean): Promise<HookOutcome> {
   const { cwd, platform, session, name } = event;
-  if (name === "stop" && event.canceled) return respond(event);
+  const post = name === "posttooluse" || name === "posttoolusefailure";
+  if (post && (!event.shell || !isTestCommand(event.command))) return respond(event);
 
   const gitRoot = detectGitRoot(cwd);
   const root = gitRoot ?? cwd;
   const config = loadConfig(root);
+  noteActivity(root, platform, name);
+  if (post) {
+    try {
+      const last = readReport(root, session);
+      const open = last && ["blocked", "running", "failed"].includes(last.decision);
+      const item = observeTest(root, cwd, event.command, event.output, name === "posttoolusefailure",
+        open ? last.firstFailure : undefined);
+      if (item) recordTest(root, session, platform, item);
+    } catch { /* A malformed test event cannot block tool execution. */ }
+    return respond(event);
+  }
+  if (name === "interrupt" || (name === "stop" && event.canceled)) {
+    recordDecision(root, session, platform, "cancelled", readBlockCount(root, session));
+    writeBlockCount(root, session, 0);
+    return respond(event);
+  }
   const reset = () => {
     if (gitRoot) captureGitSessionBaseline(root, config, session, false);
     else if (platform === "cursor") captureFolderBaseline(root, config, session);
@@ -261,6 +299,7 @@ async function handleEvent(event: Event, observe: boolean): Promise<HookOutcome>
   };
 
   if (name === "sessionstart") {
+    clearReport(root, session);
     reset();
     return respond(event);
   }
@@ -271,6 +310,7 @@ async function handleEvent(event: Event, observe: boolean): Promise<HookOutcome>
       if (!observe) return respond(event, "Redhand blocked git hook bypass (--no-verify / HUSKY=0). Fix the failing check instead.");
     }
     if (event.editing || event.shell) {
+      invalidateTest(root, session, platform);
       if (gitRoot) {
         markGitSessionMutated(root, config, session);
       } else if (event.shell) {
@@ -282,13 +322,17 @@ async function handleEvent(event: Event, observe: boolean): Promise<HookOutcome>
     return respond(event);
   }
 
-  const blocks = readBlockCount(root, session);
+  const last = readReport(root, session);
+  const retry = event.active && last?.platform === platform && last.decision === "blocked" &&
+    Date.now() - Date.parse(last.at) < 600_000;
+  const blocks = Math.max(readBlockCount(root, session), retry ? last.blocks : 0);
   const baseline = gitRoot ? readGitSessionBaseline(root, session) : null;
   const maxBlocks = baseline?.config?.maxStopBlocks ?? config.maxStopBlocks;
   const capped = blocks >= maxBlocks || event.loops >= maxBlocks;
   if (gitRoot) {
     if (baseline && !baseline.mutated) return respond(event);
   } else if (!hasSnapshots(root, session)) {
+    if (blocks || last?.decision === "running") recordDecision(root, session, platform, "incomplete", blocks);
     return respond(event);
   }
 
@@ -297,18 +341,26 @@ async function handleEvent(event: Event, observe: boolean): Promise<HookOutcome>
       cwd: root, mode: gitRoot ? "git" : "snapshot", sessionId: session,
       gitSessionScoped: Boolean(baseline), agentMode: true,
     });
-    const decision = result.passed ? "passed" : observe ? "observed" : capped ? "limit" : "blocked";
-    if (result.filesChecked || blocks) recordDecision(root, session, platform, decision, blocks, result);
+    const signature = result.passed ? undefined : issueSignature(result);
+    const stalled = retry && last.signature === signature && Boolean(signature);
+    const decision = result.passed ? (result.skipped?.length ? "incomplete" : result.filesChecked ? "passed" : "unchanged")
+      : observe ? "observed" : capped ? "limit" : stalled ? "stalled" : "blocked";
+    const recorded = recordDecision(root, session, platform, decision, blocks, result, false, signature);
     if (decision === "blocked") {
-      writeBlockCount(root, session, blocks + 1);
+      const counted = writeBlockCount(root, session, blocks + 1);
+      if (!counted && !recorded) return handoff(event, "Retry state unavailable.");
       return respond(event, formatAgentFeedback(result));
     }
     reset();
+    if (decision === "limit") return handoff(event, "Retry limit reached.");
+    if (decision === "stalled") return handoff(event, "Same findings after a retry.");
+    if (decision === "incomplete" && !observe) return handoff(event, "Some files could not be checked.");
     return respond(event);
   } catch (err) {
     recordDecision(root, session, platform, "failed", blocks);
-    writeBlockCount(root, session, observe || capped ? 0 : blocks + 1);
-    return respond(event, observe || capped ? undefined : `Redhand could not check this turn: ${(err as Error).message}`);
+    const counted = writeBlockCount(root, session, observe || capped ? 0 : blocks + 1);
+    if (!observe && (capped || !counted)) return handoff(event, "Static check failed.");
+    return respond(event, observe ? undefined : `Redhand could not check this turn: ${(err as Error).message}`);
   }
 }
 

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { normalizePosix } from "../../config.js";
+import { isIgnoredPath, normalizePosix } from "../../config.js";
 import type { FileChange, Finding, Language, RedhandConfig } from "../../types.js";
 import { splitLines } from "../diff.js";
 import { detectLanguage, isTextReadable, walkFiles } from "../workspace.js";
@@ -459,7 +459,7 @@ function resolveJsTsCandidateTarget(
 
   for (const candidate of candidates) {
     const rel = normalizePosix(path.relative(absRoot, candidate));
-    if (!rel || rel.startsWith("..")) continue;
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
     if (fileSet) {
       if (fileSet.has(rel)) return rel;
       continue;
@@ -1315,8 +1315,15 @@ export function detectBlastRadius(
   const hasRelevantChanges = changes.some((c) => SUPPORTED_GRAPH_LANGS.has(c.language));
   if (!hasRelevantChanges) return findings;
 
-  const projectFiles = walkFiles(root, config);
-  const resolver = buildWorkspaceResolver(root, projectFiles, config);
+  // A change to an assertion or function body alone needs no repository walk.
+  let inventory: { files: string[]; resolver: ReturnType<typeof buildWorkspaceResolver> } | undefined;
+  function workspace() {
+    if (!inventory) {
+      const files = walkFiles(root, config);
+      inventory = { files, resolver: buildWorkspaceResolver(root, files, config) };
+    }
+    return inventory;
+  }
 
   // 1. Check newly added local/alias/workspace imports that point to non-existent files on disk.
   for (const change of changes) {
@@ -1333,9 +1340,17 @@ export function detectBlastRadius(
         change.path,
         imp.specifier,
         change.language,
-        resolver,
+        workspace().resolver,
       );
       if (isLocalExpectation && !resolved) {
+        // The dependency graph deliberately omits generated files. An explicit
+        // relative import of an existing build artifact still resolves.
+        if (imp.specifier.startsWith(".")) {
+          const disk = change.language === "py"
+            ? resolvePythonImport(root, change.path, imp.specifier)
+            : resolveRelativeImport(root, change.path, imp.specifier);
+          if (disk && isIgnoredPath(disk, config.ignore)) continue;
+        }
         findings.push({
           detector: "blast-radius",
           rule: "broken-local-import",
@@ -1391,6 +1406,7 @@ export function detectBlastRadius(
   if (breakingFiles.size === 0) return findings;
 
   // Read all supported project files once and collect barrel re-export edges.
+  const { files: projectFiles, resolver } = workspace();
   const fileContents = new Map<string, { lang: Language; content: string }>();
   const reExportEdgesByTarget = new Map<string, ReExportEdge[]>();
 

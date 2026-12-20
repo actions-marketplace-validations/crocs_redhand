@@ -16,14 +16,27 @@ function paint(enabled: boolean, code: string, text: string): string {
   return enabled ? `${code}${text}${ANSI.reset}` : text;
 }
 
+function coverage(result: CheckResult): string[] {
+  const lines = result.comparison ? [`Comparison: ${result.comparison}`] : [];
+  if (result.skipped?.length) {
+    lines.push(`PARTIAL  ${result.skipped.length} skipped`);
+    for (const { file, reason } of result.skipped.slice(0, 8)) lines.push(`  ${file} (${reason})`);
+  }
+  return lines;
+}
+
 export function formatTerminal(result: CheckResult, useColor = true): string {
+  return [terminalSummary(result, useColor), ...coverage(result)].join("\n");
+}
+
+function terminalSummary(result: CheckResult, useColor: boolean): string {
   const lines: string[] = [];
 
-  if (result.filesChecked === 0) {
+  if (result.filesChecked === 0 && result.findings.length === 0) {
     return `NO FILES  redhand  (mode: ${result.mode})  No eligible files checked. Review the scope or use redhand scan.`;
   }
   if (result.findings.length === 0) {
-    const badge = paint(useColor, `${ANSI.bold}${ANSI.green}`, "PASS");
+    const badge = result.skipped?.length ? "INCOMPLETE" : paint(useColor, `${ANSI.bold}${ANSI.green}`, "PASS");
     const meta = paint(
       useColor,
       ANSI.dim,
@@ -116,7 +129,12 @@ export function formatAgentFeedback(result: CheckResult): string {
 }
 
 export function formatMarkdown(result: CheckResult): string {
-  if (result.filesChecked === 0) return `### Redhand Check: No eligible files (${result.mode})`;
+  return [markdownSummary(result), ...coverage(result)].join("\n\n");
+}
+
+function markdownSummary(result: CheckResult): string {
+  if (result.skipped?.length && !result.findings.length) return "### Redhand Check: Incomplete";
+  if (result.filesChecked === 0 && result.findings.length === 0) return `### Redhand Check: No eligible files (${result.mode})`;
   if (result.findings.length === 0) {
     return `### Redhand Check: Passed (${result.score}/100)\n\nChecked ${result.filesChecked} file(s) in \`${result.mode}\` mode with 0 findings.`;
   }
@@ -154,6 +172,7 @@ export function formatSarif(result: CheckResult): string {
     version: "2.1.0",
     runs: [
       {
+        properties: { comparison: result.comparison, skipped: result.skipped },
         tool: {
           driver: {
             name: "redhand",

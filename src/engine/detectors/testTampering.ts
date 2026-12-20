@@ -44,7 +44,7 @@ function stripStringLiterals(line: string): string {
 
 // Keep offsets while skipping quoted fixtures and comments. Walk the outer
 // calls so a matcher-only edit still compares the complete before/after assertion.
-function jsAssertions(content: string, changed: LineDiff[]) {
+function jsAssertions(content: string, changed: LineDiff[], opposite: LineDiff[] = []) {
   const source = content.replace(/\r\n/g, "\n");
   const quoteOrComment = /'(?:\\[\s\S]|[^'\\\n])*'|"(?:\\[\s\S]|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
   const commentsRemoved = source.replace(quoteOrComment, (m) => m.startsWith("/") ? m.replace(/[^\n]/g, " ") : m);
@@ -58,6 +58,15 @@ function jsAssertions(content: string, changed: LineDiff[]) {
   });
   const masked = visible.replaceAll("//", "  ");
   const changedLines = new Set(changed.map((l) => l.line));
+  // A pure deletion inside a multiline matcher leaves no added line.
+  // Align the gap by counting unchanged lines on both sides of the edit.
+  const gaps = new Map<number, number>();
+  let index = 0;
+  for (const [i, { line }] of opposite.entries()) {
+    const edit = line - i;
+    while (index < changed.length && changed[index]!.line - index < edit) index++;
+    if (changed[index]?.line !== edit + index) gaps.set(edit + index, edit);
+  }
   const active: AssertionLine[] = [];
   let total = 0;
   const opener = /\b(?:(expect|assert(?:\.\w+)?|should(?:\.\w+)+)|(?:it|test|describe|context|suite)(?:\.(?:only|skip|concurrent|serial|parallel))*)\s*\(/g;
@@ -99,7 +108,8 @@ function jsAssertions(content: string, changed: LineDiff[]) {
     const first = line;
     while (cursor < end) if (masked[cursor++] === "\n") line++;
     for (let n = first; n <= line; n++) {
-      if (!changedLines.has(n)) continue;
+      const gap = n > first ? gaps.get(n) : undefined;
+      if (!changedLines.has(n) && gap === undefined) continue;
       const text = commentsRemoved.slice(match.index, end)
         .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\x60(?:\\.|[^\x60\\])*\x60|,\s*\)|\s*\.\s*|\s*\n\s*/g, (m) => {
           if (m.startsWith(",")) return ")";
@@ -107,7 +117,7 @@ function jsAssertions(content: string, changed: LineDiff[]) {
           return m.includes("\n") ? " " : m;
         });
       const scope = scopes.length ? JSON.stringify(scopes.map(s => s.name)) : undefined;
-      active.push({ line: n, text, scope });
+      active.push({ line: n, text, scope, gap });
       break;
     }
     opener.lastIndex = end;
@@ -186,8 +196,8 @@ export function detectTestTampering(change: FileChange): Finding[] {
   }
 
   const js = change.language === "ts" || change.language === "js";
-  const nextCalls = js ? jsAssertions(change.after, change.addedLines) : undefined;
-  const prevCalls = js && change.before ? jsAssertions(change.before, change.removedLines) : undefined;
+  const nextCalls = js ? jsAssertions(change.after, change.addedLines, change.removedLines) : undefined;
+  const prevCalls = js && change.before ? jsAssertions(change.before, change.removedLines, change.addedLines) : undefined;
   const activeAdded = nextCalls?.active ?? change.addedLines.filter((l) => l.line >= minTestLine);
   const activeRemoved = prevCalls?.active ?? change.removedLines;
   for (const { line, text } of change.addedLines) {
@@ -284,22 +294,7 @@ export function detectTestTampering(change: FileChange): Finding[] {
     // Count complete calls so reformatting a multiline assertion alone cannot drop coverage.
     const removedAssertions = prevCalls?.total ?? countAssertions(activeRemoved);
     const addedAssertions = nextCalls?.total ?? countAssertions(activeAdded);
-    if (removedAssertions > addedAssertions) {
-      const firstRemoved = activeRemoved.find((l) => ASSERTION_LINE_RE.test(l.text.trim()));
-      const dropped = removedAssertions - addedAssertions;
-      findings.push({
-        detector: "test-tampering",
-        rule: "test-assertions-removed",
-        severity: "error",
-        file: change.path,
-        line: firstRemoved?.line ?? 1,
-        message: `Removed ${dropped} net assertion${dropped === 1 ? "" : "s"} from existing test file (${removedAssertions} before, ${addedAssertions} after).`,
-        snippet: firstRemoved?.text.trim(),
-        suggestion: "Keep existing test assertions intact unless the specification explicitly changed.",
-      });
-    }
-
-    findings.push(...compareAssertions(change, activeRemoved, activeAdded));
+    findings.push(...compareAssertions(change, activeRemoved, activeAdded, removedAssertions - addedAssertions));
   }
 
   return findings;

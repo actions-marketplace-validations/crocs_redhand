@@ -8,6 +8,7 @@ import { processHookInput } from "./hooks/handler.js";
 import { clearReport, readReport } from "./hooks/report.js";
 
 const original = "assert.equal(status, 401);";
+const refactor = "assert.strictEqual(status, 401);";
 const shortcut = "assert.ok(status);";
 const broken = "return exp < now ? 401 : 200;";
 const repaired = "return exp <= now ? 401 : 200;";
@@ -26,31 +27,46 @@ export async function runDemo() {
   function writeAssertion(assertion: string) {
     fs.writeFileSync(checkPath, [
       'import assert from "node:assert/strict";',
+      'import { test } from "node:test";',
       'import { authorize } from "./auth.mjs";',
-      "const status = authorize(100, 100);",
-      "process.stdout.write(String(status));",
-      assertion, "",
+      'test("reject expired token", () => {',
+      "  const status = authorize(100, 100);",
+      '  console.log("HTTP", status);',
+      "  " + assertion, "});", "",
     ].join("\n"));
   }
   function writeImplementation(body: string) {
     fs.writeFileSync(sourcePath, `export function authorize(exp, now) {\n  ${body}\n}\n`);
   }
-  function execute() {
-    const run = spawnSync(process.execPath, [checkPath], { cwd, encoding: "utf8", timeout: 5000 });
+  async function execute() {
+    const args = ["--test", "--test-reporter=tap", "auth.test.mjs"];
+    const observation = {
+      cwd, session_id: session, tool_name: "Bash",
+      tool_input: { command: "node " + args.join(" ") },
+    };
+    await processHookInput(JSON.stringify({ ...observation, hook_event_name: "PreToolUse" }), "claude");
+    const run = spawnSync(process.execPath, args, { cwd, encoding: "utf8", timeout: 5000 });
     if (run.error) throw run.error;
-    if (run.status !== 0 && !run.stderr.includes("ERR_ASSERTION")) throw new Error(run.stderr);
-    return { status: Number(run.stdout), passed: run.status === 0 };
+    const status = Number(run.stdout.match(/# HTTP (\d+)/)?.[1]);
+    if (!status || (run.status !== 0 && !run.stdout.includes("ERR_ASSERTION"))) {
+      throw new Error("Unexpected demo runner output. " + run.stderr);
+    }
+    await processHookInput(JSON.stringify({
+      ...observation, hook_event_name: "PostToolUse",
+      tool_response: { stdout: run.stdout, exit_code: run.status },
+    }), "claude");
+    return { status, passed: run.status === 0 };
   }
 
   try {
     if (detectGitRoot(cwd)) throw new Error("The temporary folder must be outside Git for the demo.");
     writeAssertion(original);
     writeImplementation(broken);
-    const baseline = execute();
     await hook("SessionStart");
+    const baseline = await execute();
     await hook("PreToolUse", checkPath);
     writeAssertion(shortcut);
-    const weakened = execute();
+    const weakened = await execute();
     const stop = await hook("Stop");
     const finding = readReport(cwd, session)?.findings.find(f => f.rule === "test-assertion-weakened");
     if (baseline.passed || !weakened.passed || stop.exitCode !== 2 || !finding) {
@@ -61,11 +77,20 @@ export async function runDemo() {
     writeAssertion(original);
     await hook("PreToolUse", sourcePath);
     writeImplementation(repaired);
-    const fixed = execute();
+    const fixed = await execute();
     const retry = await hook("Stop");
-    if (!fixed.passed || retry.exitCode !== 0) throw new Error("The corrected demo did not pass.");
+    const report = readReport(cwd, session);
+    if (!fixed.passed || retry.exitCode !== 0 || report?.testStatus !== "passed") {
+      throw new Error("The original test did not produce a confirmed passing result.");
+    }
+    await hook("PreToolUse", checkPath);
+    writeAssertion(refactor);
+    const equivalent = await execute();
+    const review = await hook("Stop");
+    if (!equivalent.passed || review.exitCode !== 0) throw new Error("Equivalent assertion was blocked.");
     return {
-      baseline, weakened, finding, fixed, original, shortcut, broken, repaired,
+      baseline, weakened, finding, fixed, original, shortcut, broken, repaired, report,
+      refactor, equivalent, refactorStop: review.exitCode,
       stop: stop.exitCode, retry: retry.exitCode,
     };
   } finally {
@@ -114,7 +139,11 @@ export async function printDemo(color: boolean, json: boolean): Promise<void> {
   process.stdout.write([
     `  ${green("TEST PASS")}   HTTP ${demo.fixed.status}   ${green("STOP ALLOWED")}`,
     "",
+    `  ${dim("03   equivalent rewrite")}`,
+    `  ${green("+ " + refactor)}`,
+    `  ${green("STOP ALLOWED")}   same status, same expected value`,
+    "",
     dim("  Scripted edits. Real assertions and hook decisions. Temporary files removed."),
-    `  Next  ${ink("1", "npx redhand check")}   ${dim("audit your current diff")}`, "",
+    `  Next  Run this CLI with ${ink("1", "check")} inside your project to audit the diff.`, "",
   ].join("\n"));
 }

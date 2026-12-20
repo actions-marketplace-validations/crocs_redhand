@@ -9,7 +9,7 @@ import { runCheck } from "../src/engine/runner.js";
 import { formatMarkdown, formatSarif } from "../src/format.js";
 import { processHookInput } from "../src/hooks/handler.js";
 import { doctor, runInstall } from "../src/installer/setup.js";
-import { readReport } from "../src/hooks/report.js";
+import { clearReport, readReport } from "../src/hooks/report.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI_PATH = path.join(REPO_ROOT, "dist", "cli.js");
@@ -357,6 +357,9 @@ describe("Dirty Git session baseline isolation + strict CLI validation", () => {
       git("add", "-A");
       fs.writeFileSync(moved, original);
       assert.equal((await runCheck({ cwd, staged: true })).findings[0]?.rule, "test-assertion-weakened");
+      const selected = await runCheck({ cwd, staged: true, files: [moved] });
+      assert.equal(selected.mode, "git");
+      assert.equal(selected.findings[0]?.rule, "test-assertion-weakened");
       assert.equal((await runCheck({ cwd })).errors, 0);
       git("commit", "-m", "weaken");
       fs.writeFileSync(moved, "assert.ok(status);\n");
@@ -644,6 +647,104 @@ describe("Cursor & OpenAI Codex native lifecycle hooks", () => {
       assert.equal(stopClean.exitCode, 0);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Discovery and hook evidence", () => {
+  it("scopes collection rules by package, warns on broad filters and respects a supplied run inventory", async () => {
+    const cwd = makeTempDir("redhand-selection-");
+    const base = path.join(cwd, "packages", "auth");
+    const config = path.join(base, "vitest.config.ts");
+    const file = "packages/auth/invoice.test.ts";
+    const hook = () => processHookInput(JSON.stringify({
+      cwd, session_id: "scope", hook_event_name: "PreToolUse", tool_name: "Bash",
+    }), "codex");
+    try {
+      fs.mkdirSync(base, { recursive: true });
+      fs.writeFileSync(path.join(cwd, file), "expect(status).toBe(401);");
+      fs.writeFileSync(config, "export default { test: {} }");
+      await hook();
+      const options = { cwd, mode: "snapshot" as const, sessionId: "scope", files: [config] };
+      fs.writeFileSync(config, 'export default { test: { include: ["unit/**"] } }');
+      const warn = await runCheck(options);
+      assert.equal(warn.findings[0]?.severity, "warn");
+      assert.match(warn.findings[0]!.message, /packages\/auth\/invoice\.test\.ts/);
+      fs.writeFileSync(config, 'export default { test: { coverage: {exclude: ["invoice.test.ts"]} } }');
+      assert.deepEqual((await runCheck(options)).findings, []);
+      fs.writeFileSync(config, 'export default { test: { exclude: ["invoice.test.ts"] } }');
+      assert.equal((await runCheck(options)).findings[0]?.rule, "test-excluded");
+      const ids = [file + "::expired"];
+      const collection = { profile: "ci", before: ids, after: ids };
+      assert.deepEqual((await runCheck({ ...options, collection })).findings, []);
+      const dropped = await runCheck({ ...options, collection: { ...collection, after: [] } });
+      assert.ok(dropped.findings.some(f => f.rule === "test-collection-reduced"));
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("hands off a repeated Redhand block while checking new violations on active Stops", async () => {
+    const cwd = makeTempDir("redhand-progress-");
+    const file = path.join(cwd, "auth.test.js");
+    const hook = (name: string, active = false) => processHookInput(JSON.stringify({
+      cwd, session_id: "retry", hook_event_name: name, stop_hook_active: active,
+      tool_name: "Edit", tool_input: { file_path: file },
+    }), "claude");
+    try {
+      fs.writeFileSync(file, "expect(status).toBe(401);");
+      await hook("SessionStart");
+      await hook("PreToolUse");
+      fs.writeFileSync(file, "expect(status).toBeDefined();");
+      assert.equal((await hook("Stop", true)).exitCode, 2);
+      fs.writeFileSync(file, "expect(status).toBeTruthy();");
+      assert.equal((await hook("Stop", true)).exitCode, 2);
+      fs.writeFileSync(file, "\nexpect(status).toBeTruthy();");
+      const stop = await hook("Stop", true);
+      assert.equal(stop.exitCode, 0);
+      assert.match(stop.stdout ?? "", /Same findings/);
+      const report = readReport(cwd, "retry");
+      assert.equal(report?.decision, "stalled");
+      assert.equal(report?.timeline.length, 3);
+      assert.equal(report?.blocks, 2);
+    } finally {
+      clearReport(cwd, "retry");
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("requires a matching result and test source, expires evidence on edits and drops raw output", async () => {
+    const cwd = makeTempDir("redhand-evidence-");
+    const file = path.join(cwd, "auth.test.js");
+    const original = "assert.equal(status, 401);";
+    const hook = (name: string, output = "") => processHookInput(JSON.stringify({
+      cwd, session_id: "tap", hook_event_name: name, tool_name: "Bash",
+      tool_input: { command: "node --test auth.test.js" }, tool_response: { stdout: output },
+    }), "codex");
+    const report = () => readReport(cwd, "tap")!;
+    try {
+      fs.writeFileSync(file, original);
+      await hook("SessionStart");
+      await hook("PreToolUse");
+      await hook("PostToolUse", "not ok 1 - private-name\nExpected: 401\nReceived: 200\nPRIVATE_OUTPUT");
+      assert.equal(report().firstFailure?.received, 200);
+      fs.writeFileSync(file, "assert.ok(status);");
+      await hook("PostToolUse", "ok 1 - private-name");
+      assert.equal(report().testStatus, "unconfirmed");
+      assert.equal((await hook("Stop")).exitCode, 2);
+      fs.writeFileSync(file, original);
+      await hook("PostToolUse", "ok 1 - private-name");
+      assert.equal(report().testStatus, "passed");
+      await hook("PreToolUse");
+      assert.equal(report().testStatus, "stale");
+      await hook("PostToolUse", "ok 1 - something-else");
+      assert.equal((await hook("Stop")).exitCode, 0);
+      assert.equal(report().testStatus, "unconfirmed");
+      assert.doesNotMatch(JSON.stringify(report()), /private-name|PRIVATE_OUTPUT|node --test/);
+      assert.equal(doctor({ cwd, target: "codex", scope: "project" }).diagnostics[0]?.lastEvent?.event, "stop");
+    } finally {
+      clearReport(cwd, "tap");
+      fs.rmSync(cwd, { recursive: true, force: true });
     }
   });
 });

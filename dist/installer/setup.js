@@ -1,3 +1,5 @@
+import { lastActivity } from "../hooks/report.js";
+import { detectGitRoot } from "../engine/workspace.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -72,6 +74,9 @@ function expectedHooks(target, command) {
     return {
         SessionStart: ag ? { ...hook, timeout: 10 } : { hooks: [hook] },
         PreToolUse: { matcher, hooks: [ag ? { ...hook, timeout: 15 } : hook] },
+        ...(ag ? {} : { PostToolUse: { matcher: "Bash", hooks: [hook] } }),
+        ...(target === "claude" ? { PostToolUseFailure: { matcher: "Bash", hooks: [hook] } } : {}),
+        ...(target === "codex" ? { Interrupt: { hooks: [hook] } } : {}),
         Stop: ag ? { ...hook, timeout: 30 } : { hooks: [hook] },
     };
 }
@@ -343,5 +348,11 @@ export function doctor(options) {
             return { target, file, status: "invalid", reason: err.message };
         }
     });
-    return { version, scope: options.scope, diagnostics };
+    const workspace = detectGitRoot(options.cwd) ?? options.cwd;
+    return {
+        version, scope: options.scope,
+        diagnostics: diagnostics.map(d => ({
+            ...d, lastEvent: d.target === "git" ? undefined : lastActivity(workspace, d.target),
+        })),
+    };
 }
