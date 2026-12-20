@@ -9,7 +9,10 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const destination = process.argv[2];
 if (!destination) throw new Error("Usage: node scripts/package-github.mjs <output-directory>");
 const output = path.resolve(destination);
-const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+// Archiving the skill subtree skips the repository's root .gitattributes.
+// Keep its bytes identical to the full bundle even on Windows.
+const git = (...args) => execFileSync("git", ["-c", "core.autocrlf=false", "-c", "core.eol=lf", ...args],
+  { cwd: root, encoding: "utf8" });
 const revision = git("rev-parse", "HEAD").trim();
 const manifest = file => JSON.parse(git("show", revision + ":" + file));
 const { version, files } = manifest("package.json");
