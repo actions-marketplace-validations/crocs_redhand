@@ -14,7 +14,10 @@
 
 <p align="center">
   <a href="#install-from-github"><strong>Install</strong></a> &nbsp;·&nbsp;
+  <a href="#codex">Codex</a> &nbsp;·&nbsp;
+  <a href="#claude-code">Claude Code</a> &nbsp;·&nbsp;
   <a href="#antigravity">Antigravity</a> &nbsp;·&nbsp;
+  <a href="#cursor">Cursor</a> &nbsp;·&nbsp;
   <a href="#try-it-on-your-code">CLI</a> &nbsp;·&nbsp;
   <a href="#what-gets-caught">Detection rules</a> &nbsp;·&nbsp;
   <a href="./bench/README.md">Benchmarks</a>
@@ -22,9 +25,16 @@
 
 Redhand checks the diff locally and points Claude Code, Codex, Cursor or Antigravity to the line that changed. An agent can commit a shortcut and leave a clean working tree. Redhand still sees the edit.
 
+![An expired token returns HTTP 200. Redhand blocks a weakened assertion, then accepts the fix and an equivalent rewrite.](./assets/redhand-demo.webp)
+
+<details>
+<summary><strong>Full HD video with sound</strong> · 25 seconds</summary>
+
 https://github.com/user-attachments/assets/80b73db5-7f24-4bf3-8c3c-2a3bc63b4762
 
-*An expired token gets HTTP 200. Redhand catches the weaker assertion, then the original test passes after a one-character fix. This 25-second demo uses scripted edits, a real Node.js test and the Stop hook.*
+The demo uses scripted edits, a real Node.js test and the Stop hook. Run `node dist/cli.js demo` from a Redhand checkout to reproduce it locally.
+
+</details>
 
 ## Install from GitHub
 
@@ -35,42 +45,50 @@ Choose one setup per agent. **Both downloads work without npm.**
 | [Review skill ↓](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-skill.zip) | Ask your agent to check whether a change still catches the original bug | An agent that reads `SKILL.md` |
 | [Portable CLI and hooks ↓](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-portable.zip) | Automatic checks at Stop, local reports and a runnable demo | Node.js 20+ |
 
-### Skill only · no Node.js required
+The review skill works without Node.js. Use [GitHub CLI with skill support](https://cli.github.com/manual/gh_skill_install) from your project directory or extract the [skill ZIP](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-skill.zip) into the folder for your agent. Add `--scope user` to a `gh skill install` command for a personal installation across projects.
 
-For [Antigravity](#antigravity), see the dedicated guide below. For other agents, run one of these commands from your project. This uses [GitHub CLI with skill support](https://cli.github.com/manual/gh_skill_install).
+For automatic checks, choose the plugin for your agent and install Node.js 20+. If your client lacks plugin support or you want observation mode, use the [portable installer](#portable-installer).
+
+Try asking your agent to **use Redhand to review my diff and show one wrong result the edited tests would now accept**. [Read the skill](./skills/redhand/SKILL.md).
+
+### Codex
+
+**For a manual review**, install the skill in `.agents/skills/redhand/` from the project root.
 
 ```sh
 gh skill install crocs/redhand redhand --agent codex
-gh skill install crocs/redhand redhand --agent claude-code
-gh skill install crocs/redhand redhand --agent cursor
 ```
 
-Add `--scope user` to make the skill available across projects. In Codex you can also ask the built-in installer directly.
+Alternatively, paste this into Codex to use its built-in installer.
 
 ```text
 $skill-installer install https://github.com/crocs/redhand/tree/v1.4.1/skills/redhand
 ```
 
-Or extract [redhand-skill.zip](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-skill.zip) into `.agents/skills/` for Codex and Antigravity. For Claude Code, extract it into `.claude/skills/`. The final path should end in `skills/redhand/SKILL.md`. [Read the skill](./skills/redhand/SKILL.md) before installing.
-
-Try asking your agent to **use Redhand to review my diff and show one wrong result the edited tests would now accept**. The skill can review changes manually without a CLI, server or background hook.
-
-### Full plugin · Node.js 20+
-
-**Claude Code** · Run this inside Claude Code.
-
-```text
-/plugin install redhand --marketplace crocs/redhand
-```
-
-**Codex** · Run these commands in a terminal with a Codex CLI that supports plugins.
+**For automatic checks**, run these commands in a terminal with a Codex CLI that supports plugins.
 
 ```sh
 codex plugin marketplace add crocs/redhand
 codex plugin add redhand@crocs
 ```
 
-These commands use the plugin catalog in this repository. Start a new local session and review the hook definitions before trusting them. Use `/hooks` in Codex. Plugin hooks call the bundled engine with `node`. Claude Code also loads the bundled MCP server. The registry hosts declared in its manifest are for optional dependency verification, disabled by default. If your agent lacks plugin support or you want observation mode, use the [portable installer](#portable-installer).
+Start a new local session and use `/hooks` to review the hook definitions before trusting them. The plugin runs its bundled engine with `node`.
+
+### Claude Code
+
+**For a manual review**, install the skill in `.claude/skills/redhand/` from the project root.
+
+```sh
+gh skill install crocs/redhand redhand --agent claude-code
+```
+
+**For automatic checks**, run this command inside Claude Code.
+
+```text
+/plugin install redhand --marketplace crocs/redhand
+```
+
+Start a new local session and review the plugin permissions. The plugin runs the bundled hooks and MCP server with `node`. The registry hosts in its manifest are for optional dependency verification, disabled by default.
 
 ### Antigravity
 
@@ -103,6 +121,14 @@ node "$HOME/redhand/dist/cli.js" install --target antigravity
 ```
 
 The installer writes the skill, hooks, rules and MCP settings under `.agents/plugins/redhand/`. For all local projects, add `--scope global` to the install, doctor and uninstall commands. This uses `~/.gemini/config/plugins/redhand/`. Keep the extracted CLI in place. [Antigravity skill locations](https://antigravity.google/docs/skills/) · [Plugin locations](https://antigravity.google/docs/plugins/)
+
+### Cursor
+
+For a manual review, run the following from the project root. For automatic checks, use the portable installer below with `--target cursor`.
+
+```sh
+gh skill install crocs/redhand redhand --agent cursor
+```
 
 ### Portable installer
 
