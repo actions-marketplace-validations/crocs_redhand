@@ -5,28 +5,98 @@
 [![npm](https://img.shields.io/npm/v/redhand?color=ed534e&label=npm)](https://www.npmjs.com/package/redhand)
 [![CI](https://github.com/crocs/redhand/actions/workflows/ci.yml/badge.svg)](https://github.com/crocs/redhand/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-606a79)](./LICENSE)
-![Node 20+](https://img.shields.io/badge/node-20%2B-367a53)
+![Node 20+ for hooks](https://img.shields.io/badge/hooks-Node%2020%2B-367a53)
 ![Zero runtime dependencies](https://img.shields.io/badge/runtime_dependencies-0-367a53)
 
 [![A passing test lets an expired token through. Redhand blocks the weaker assertion. Restoring the test and fixing the boundary returns HTTP 401.](https://raw.githubusercontent.com/crocs/redhand/v1.3.0/assets/replay.svg)](https://github.com/crocs/redhand/releases/download/v1.3.0/redhand-demo.mp4)
 
+**[Download the skill](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-skill.zip)** · **[Download the full CLI and hooks](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-portable.zip)** · [Watch the 11-second demo](https://github.com/crocs/redhand/releases/download/v1.3.0/redhand-demo.mp4) · [Benchmarks](./bench/README.md)
+
+## Install from GitHub
+
+Choose one setup per agent. The skill guides a review. The full plugin adds automatic checks at Stop. **Neither needs npm.**
+
+### Skill only · no Node.js required
+
+From your project, pick the command for your agent. This uses [GitHub CLI with skill support](https://cli.github.com/manual/gh_skill_install).
+
 ```sh
-npx --yes github:crocs/redhand#v1.4.0 demo
+gh skill install crocs/redhand redhand --agent codex
+gh skill install crocs/redhand redhand --agent claude-code
+gh skill install crocs/redhand redhand --agent cursor
 ```
 
-Run the GitHub build above or use `npx redhand demo` with v1.4.0 installed. Watch a real Node test accept the wrong status after an edit, fail Redhand's Stop check, and pass with its original assertion after the fix. A final equivalent rewrite is allowed. The edits are scripted. The demo uses a temporary folder and needs no model or API key.
+Add `--scope user` to make the skill available across projects. In Codex you can also ask the built-in installer directly.
 
-[Watch the 11-second replay](https://github.com/crocs/redhand/releases/download/v1.3.0/redhand-demo.mp4) · [Run the GitHub build](#run-from-github) · [Install hooks](#connect-your-agent) · [Inspect the benchmark](https://github.com/crocs/redhand/tree/v1.4.0/bench)
+```text
+$skill-installer install https://github.com/crocs/redhand/tree/v1.4.1/skills/redhand
+```
+
+Or extract [redhand-skill.zip](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-skill.zip) into `.agents/skills/` for Codex or `.claude/skills/` for Claude Code. The final path should end in `skills/redhand/SKILL.md`. [Read the skill](./skills/redhand/SKILL.md) before installing.
+
+Try asking your agent to **use Redhand to review my diff and show one wrong result the edited tests would now accept**. The skill can review changes manually without a CLI, server or background hook.
+
+### Full plugin · Node.js 20+
+
+**Claude Code** · Run this inside Claude Code.
+
+```text
+/plugin install redhand --marketplace crocs/redhand
+```
+
+**Codex** · Run these commands in a terminal with a Codex CLI that supports plugins.
+
+```sh
+codex plugin marketplace add crocs/redhand
+codex plugin add redhand@crocs
+```
+
+These commands use the plugin catalog in this repository. Start a new local session and review the hook definitions before trusting them. Use `/hooks` in Codex. Plugin hooks call the bundled engine with `node`. Claude Code also loads the bundled MCP server. If your agent lacks plugin support or you want observation mode, use the [portable installer](#portable-installer).
+
+### Portable installer
+
+Download [redhand-portable.zip](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-portable.zip) and extract it into your home directory. Or put the same prebuilt CLI there with Git.
+
+```sh
+git clone --depth 1 --branch v1.4.1 https://github.com/crocs/redhand.git "$HOME/redhand"
+```
+
+From the project you want to check, run the following with Node.js 20+ in PowerShell, Bash or Zsh.
+
+```sh
+node "$HOME/redhand/dist/cli.js" demo
+node "$HOME/redhand/dist/cli.js" install --target codex --dry-run
+node "$HOME/redhand/dist/cli.js" install --target codex --observe
+node "$HOME/redhand/dist/cli.js" doctor --target codex
+```
+
+Replace `codex` with `claude`, `cursor` or `antigravity` as needed. Keep the extracted directory in place. This installer writes absolute paths to the local engine. If you move it, reinstall from the new location. To remove hooks, run `node "$HOME/redhand/dist/cli.js" uninstall --target codex` before deleting it. Review machine-specific paths before committing agent settings.
+
+The demo runs a real Node test with scripted edits in a temporary directory. It shows a passing shortcut getting blocked, the original assertion passing after the fix and an equivalent rewrite being accepted.
+
+<details>
+<summary><strong>Optional npm installation</strong></summary>
+
+```sh
+npx redhand demo
+npx redhand install --target codex --observe
+```
+
+The registry and GitHub can have different releases. An installer launched through `npx` may configure hooks to use a pinned npm version. Choose the portable installer or a native plugin to avoid registry lookups.
+
+</details>
 
 ## Try it on your code
 
+In the examples below, `redhand` stands for `node "$HOME/redhand/dist/cli.js"` with a portable install, or `npx redhand` with npm. A skill-only install does not provide a CLI.
+
 ```sh
-npx redhand check                    # Pending changes, including untracked files
-npx redhand check auth.test.ts       # Narrow the comparison to one file
-npx redhand check --staged           # Content staged for the next commit
-npx redhand check --base origin/main # Compare a branch or PR with a fetched ref
-npx redhand blast src/auth.ts        # Find callers before changing an exported API
-npx redhand scan src                 # Audit a directory without a baseline
+redhand check                    # Pending changes, including untracked files
+redhand check auth.test.ts       # Narrow the comparison to one file
+redhand check --staged           # Content staged for the next commit
+redhand check --base origin/main # Compare a branch or PR with a fetched ref
+redhand blast src/auth.ts        # Find callers before changing an exported API
+redhand scan src                 # Audit a directory without a baseline
 ```
 
 **Upgrading from 1.3?** In v1.4, `check file` limits the active diff to that file. Use `scan file` for a full-file inspection. Look for the comparison source and any `PARTIAL` notice in the output. Reinstall copied hooks and skills with your existing options to receive the new events.
@@ -35,19 +105,19 @@ A check reads source text. It does not run your project, call a model or require
 
 ## Connect your agent
 
-Start with one project. Preview the edits, install in observation mode, then check what was configured.
+Use this section for the CLI installer. If the native plugin is active, skip this step to avoid duplicate hooks. Preview changes in one project, start in observation mode and check the configuration.
 
 ```sh
-npx redhand install --target codex --dry-run
-npx redhand install --target codex --observe
-npx redhand doctor --target codex
+redhand install --target codex --dry-run
+redhand install --target codex --observe
+redhand doctor --target codex
 ```
 
 Review the hooks in your agent and start a new session. In Codex, use `/hooks` to review trust. After a coding task, inspect the latest report. Reinstall without `--observe` to enable blocking.
 
 ```sh
-npx redhand report
-npx redhand install --target codex
+redhand report
+redhand install --target codex
 ```
 
 | `--target` | Project integration | How the agent gets feedback |
@@ -61,8 +131,8 @@ npx redhand install --target codex
 Use `--scope global` for user-level agent settings. `--target all` includes Git for project installs only. The installer checks the selected settings before writing and backs up replaced files under `~/.redhand/backups`. Invalid JSON stops the install. Existing hooks for other tools stay in place.
 
 ```sh
-npx redhand uninstall --target codex --dry-run
-npx redhand uninstall --target codex
+redhand uninstall --target codex --dry-run
+redhand uninstall --target codex
 ```
 
 `doctor` shows configuration status and the last hook event seen in this workspace, including the handler version. Check trust in your agent. Observation mode records findings and lets the agent continue.
@@ -70,9 +140,9 @@ npx redhand uninstall --target codex
 ## Follow a retry
 
 ```sh
-npx redhand report
-npx redhand report --session ID --format json
-npx redhand report --session ID --clear
+redhand report
+redhand report --session ID --format json
+redhand report --session ID --clear
 ```
 
 A hook decision and a test result answer different questions. A simplified example from `demo --format json` follows.
@@ -134,7 +204,7 @@ If your pipeline already collects test IDs, supply a trusted JSON manifest for t
 ```
 
 ```sh
-npx redhand check --collection collected.json
+redhand check --collection collected.json
 ```
 
 Use an independently generated, complete manifest. If every original ID in a file remains present, the inventory takes precedence over an inferred exclusion for that file. A missing ID triggers `test-collection-reduced`. Review renamed cases manually. The manifest establishes collection only and supplies no evidence of execution.
@@ -147,7 +217,7 @@ Use an independently generated, complete manifest. If every original ID in a fil
 2. **Compare the changes.** A commit made during the turn stays in scope. Redhand pairs identical test moves and uses Git rename detection for tracked moves. A missing Git base fails the check. An empty comparison prints `NO FILES`.
 3. **Send feedback.** Blocking findings include a location and a suggested fix. A clean retry refreshes the baseline. An active continuation with the same Redhand findings hands control back with `stalled`. New findings still count toward the default cap of three blocks. Further unresolved findings are recorded as `limit`. Both decisions require human review.
 
-The [skill](https://github.com/crocs/redhand/blob/v1.4.0/skills/redhand/SKILL.md) guides the agent through reviews. Hooks supply the automatic check. A plain `redhand check` includes other pending work. Pass a known hook `--session ID` for that session's active baseline.
+The [skill](./skills/redhand/SKILL.md) guides the agent through reviews. Hooks supply the automatic check. A plain `redhand check` includes other pending work. Pass a known hook `--session ID` for that session's active baseline.
 
 <details>
 <summary><strong>Work without Git</strong></summary>
@@ -155,9 +225,9 @@ The [skill](https://github.com/crocs/redhand/blob/v1.4.0/skills/redhand/SKILL.md
 Capture a named baseline before editing and clear it once the task is complete.
 
 ```sh
-npx redhand snapshot --session billing
-npx redhand check --mode snapshot --session billing
-npx redhand snapshot --clear --session billing
+redhand snapshot --session billing
+redhand check --mode snapshot --session billing
+redhand snapshot --clear --session billing
 ```
 
 Automatic mode uses Git, then a local snapshot, then a full scan. A full scan can flag existing shortcuts but cannot infer that an expectation was weakened or an export removed.
@@ -167,7 +237,7 @@ Automatic mode uses Git, then a local snapshot, then a full scan. A full scan ca
 <details>
 <summary><strong>Configure checks and temporary exceptions</strong></summary>
 
-Run `npx redhand init` to create `.redhand.json`. Example settings follow.
+Run `redhand init` to create `.redhand.json`. Example settings follow.
 
 ```json
 {
@@ -195,7 +265,7 @@ New waiver directives in an agent diff are flagged by Stop hooks and MCP `redhan
 <details>
 <summary><strong>MCP server and CLI formats</strong></summary>
 
-Start the stdio server with `npx redhand mcp`. Configure your client with command `npx` and arguments `["-y", "redhand", "mcp"]`.
+For the portable stdio server use command `node` with arguments `["/absolute/path/to/redhand/dist/cli.js", "mcp"]`. For npm use command `npx` and arguments `["-y", "redhand", "mcp"]`.
 
 | Tool | Use |
 | --- | --- |
@@ -237,9 +307,9 @@ The action uses the PR base SHA when available. For other events set `base-ref` 
 - Baselines can contain file contents. They live in OS temporary storage or `PLUGIN_DATA`. Hook reports store rule IDs, locations, decisions and limited test metadata in the OS temp directory. This can include fingerprints, status codes and filenames. Raw commands, test names and terminal logs are excluded. History keeps up to 24 events and 48 findings per event plus the first observed failure. Reports expire after seven days with cleanup at session start. Use `report --clear` to remove the latest report or add `--session ID` to clear a specific one. Local backups may contain agent settings.
 - Checks are offline by default. `--verify-packages` sends up to 20 dependency names to public npm or PyPI registries. Leave it off for private packages. `npx` itself may download Redhand.
 
-## Run from GitHub
+## Build from source
 
-The repository includes compiled output for the GitHub Action and plugins. To work from source, use Node.js 20 or newer.
+Only contributors changing TypeScript need the build tools below. The repository and [portable download](#portable-installer) already include the compiled CLI.
 
 ```sh
 git clone https://github.com/crocs/redhand.git

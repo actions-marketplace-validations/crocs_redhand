@@ -21,3 +21,7 @@ npm test && node ./dist/cli.js scan
 ```
 
 For a detector change, add a representative pair to the [benchmark](./bench/README.md) when possible. Run `npm run benchmark` against the rebuilt engine. Commit the updated `dist/` files with the source so the GitHub Action uses the same code.
+
+## GitHub distribution
+
+Keep the versions in both package files, the root plugin and both native plugin manifests in sync. Commit the compiled CLI before packaging. From the release commit, run `node scripts/package-github.mjs ../redhand-release` to export the skill ZIP, portable ZIP, package tarball and SHA-256 checksums from Git. The packager reads HEAD and never publishes anything. Keep both ZIP names stable for README download links.

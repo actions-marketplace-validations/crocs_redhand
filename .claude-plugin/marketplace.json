@@ -1,0 +1,15 @@
+{
+  "name": "crocs",
+  "description": "Redhand code review skill and local verification hooks for Claude Code.",
+  "owner": {
+    "name": "crocs"
+  },
+  "plugins": [
+    {
+      "name": "redhand",
+      "source": "./",
+      "description": "Review changes for weakened tests and broken callers before Claude Code finishes a turn.",
+      "license": "MIT"
+    }
+  ]
+}

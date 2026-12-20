@@ -144,6 +144,6 @@ export async function printDemo(color: boolean, json: boolean): Promise<void> {
     `  ${green("STOP ALLOWED")}   same status, same expected value`,
     "",
     dim("  Scripted edits. Real assertions and hook decisions. Temporary files removed."),
-    `  Next  ${ink("1", "npx redhand check")}   ${dim("audit your current diff")}`, "",
+    `  Next  Run this CLI with ${ink("1", "check")} inside your project to audit the diff.`, "",
   ].join("\n"));
 }
