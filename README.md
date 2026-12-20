@@ -2,7 +2,7 @@
 
 **Catch AI coding agents weakening tests before they say “Done”.** Redhand checks the diff locally and sends the file, line and rule back to Claude Code, Codex, Cursor or Antigravity.
 
-[![npm](https://img.shields.io/npm/v/redhand?color=ed534e&label=npm)](https://www.npmjs.com/package/redhand)
+[![GitHub release](https://img.shields.io/github/v/release/crocs/redhand?color=ed534e&label=release)](https://github.com/crocs/redhand/releases/latest)
 [![CI](https://github.com/crocs/redhand/actions/workflows/ci.yml/badge.svg)](https://github.com/crocs/redhand/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-606a79)](./LICENSE)
 ![Node 20+ for hooks](https://img.shields.io/badge/hooks-Node%2020%2B-367a53)
@@ -51,7 +51,7 @@ codex plugin marketplace add crocs/redhand
 codex plugin add redhand@crocs
 ```
 
-These commands use the plugin catalog in this repository. Start a new local session and review the hook definitions before trusting them. Use `/hooks` in Codex. Plugin hooks call the bundled engine with `node`. Claude Code also loads the bundled MCP server. If your agent lacks plugin support or you want observation mode, use the [portable installer](#portable-installer).
+These commands use the plugin catalog in this repository. Start a new local session and review the hook definitions before trusting them. Use `/hooks` in Codex. Plugin hooks call the bundled engine with `node`. Claude Code also loads the bundled MCP server. The registry hosts declared in its manifest are for optional dependency verification, disabled by default. If your agent lacks plugin support or you want observation mode, use the [portable installer](#portable-installer).
 
 ### Portable installer
 
@@ -76,6 +76,8 @@ The demo runs a real Node test with scripted edits in a temporary directory. It 
 
 <details>
 <summary><strong>Optional npm installation</strong></summary>
+
+[![npm](https://img.shields.io/npm/v/redhand?color=ed534e&label=npm)](https://www.npmjs.com/package/redhand)
 
 ```sh
 npx redhand demo

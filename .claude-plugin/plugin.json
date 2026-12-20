@@ -4,6 +4,8 @@
   "author": { "name": "crocs", "url": "https://github.com/crocs" },
   "license": "MIT",
   "repository": "https://github.com/crocs/redhand",
+  "icon": "./assets/logo.jpg",
+  "network": { "hosts": ["registry.npmjs.org", "pypi.org"] },
   "description": "Catch coding agents tampering with tests, muting compiler checks, leaving stubs, or breaking callers before they stop.",
   "skills": "./skills/",
   "hooks": "./hooks/claude-hooks.json",

@@ -10,6 +10,7 @@
     "developerName": "crocs",
     "category": "Developer Tools",
     "websiteURL": "https://github.com/crocs/redhand",
+    "logo": "./assets/logo.jpg",
     "defaultPrompt": [
       "Check whether this change still catches the original bug.",
       "Review pending changes for test coverage lost during refactoring."
