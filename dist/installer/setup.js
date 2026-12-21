@@ -32,10 +32,10 @@ function parse(data, file) {
     }
     return object(value, file);
 }
-function getCli() {
-    const entry = path.join(packageRoot, "dist", "cli.js");
+function getCli(runtime) {
+    const entry = path.join(runtime?.destination ?? packageRoot, "dist", "cli.js");
     // The npx cache can move or be pruned. Keep generated project hooks portable.
-    if (packageRoot.split(path.sep).includes("_npx") || !fs.existsSync(entry)) {
+    if (!runtime && (packageRoot.split(path.sep).includes("_npx") || !fs.existsSync(entry))) {
         const spec = `redhand@${version}`;
         return { shell: `npx -y ${spec}`, command: "npx", args: ["-y", spec] };
     }
@@ -57,28 +57,36 @@ function rootFor(base, global, target) {
     }
     return path.join(base, `.${target}`);
 }
-function expectedHooks(target, command) {
-    if (target === "cursor") {
-        return {
-            sessionStart: { command, timeout: 10 },
-            beforeShellExecution: { command, timeout: 10, failClosed: !command.endsWith("--observe") },
-            afterFileEdit: { command, timeout: 10 },
-            stop: { command, timeout: 30, loop_limit: 3 },
-        };
+// Use the incoming release's event list without executing its code. Hook
+// commands always point at our selected runtime, never at a template path.
+function expectedHooks(target, command, runtime) {
+    const rel = target === "antigravity" ? "hooks.json" : `hooks/${target}-hooks.json`;
+    const file = path.join(runtime?.source ?? packageRoot, rel);
+    const content = fs.readFileSync(file, "utf8");
+    const doc = parse(content, file);
+    const hooks = object(doc[target === "antigravity" ? "redhand-guard" : "hooks"], file);
+    const result = {};
+    for (const [event, entries] of Object.entries(hooks)) {
+        if (!/^[a-zA-Z]\w*$/.test(event) || !Array.isArray(entries) || entries.length !== 1) {
+            throw new Error(`Unexpected event template in ${file}.`);
+        }
+        const entry = object(entries[0], file);
+        if (typeof entry.command === "string") {
+            entry.command = command;
+            if (target === "cursor" && event === "beforeShellExecution")
+                entry.failClosed = !command.endsWith("--observe");
+        }
+        else if (Array.isArray(entry.hooks) && entry.hooks.length === 1 && entry.hooks[0]?.type === "command") {
+            entry.hooks[0].command = command;
+        }
+        else {
+            throw new Error(`Unexpected command template in ${file}.`);
+        }
+        result[event] = entry;
     }
-    const ag = target === "antigravity";
-    const hook = { type: "command", command };
-    const matcher = ag
-        ? "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content"
-        : target === "codex" ? "Bash|apply_patch|Edit|Write" : "Bash|Edit|Write|MultiEdit|NotebookEdit";
-    return {
-        SessionStart: ag ? { ...hook, timeout: 10 } : { hooks: [hook] },
-        PreToolUse: { matcher, hooks: [ag ? { ...hook, timeout: 15 } : hook] },
-        ...(ag ? {} : { PostToolUse: { matcher: "Bash", hooks: [hook] } }),
-        ...(target === "claude" ? { PostToolUseFailure: { matcher: "Bash", hooks: [hook] } } : {}),
-        ...(target === "codex" ? { Interrupt: { hooks: [hook] } } : {}),
-        Stop: ag ? { ...hook, timeout: 30 } : { hooks: [hook] },
-    };
+    if (!result.Stop && !result.stop)
+        throw new Error(`Missing Stop event in ${file}.`);
+    return result;
 }
 function ownedCommand(value, target) {
     if (typeof value !== "string")
@@ -88,27 +96,35 @@ function ownedCommand(value, target) {
         (/^npx (?:-y |--yes )?redhand(?:@[\w.-]+)?$/.test(prefix) ||
             /^node ".*[\\/]dist[\\/]cli\.js"$/.test(prefix) || prefix === "node ./dist/cli.js"));
 }
-function editHooks(doc, target, file, command, remove) {
+function editHooks(doc, target, file, command, remove, runtime) {
     const key = target === "antigravity" ? "redhand-guard" : "hooks";
     const hooks = doc[key] === undefined ? {} : object(doc[key], file);
     const hadHooks = Object.keys(hooks).length > 0;
     if (target === "cursor" && !remove)
         doc.version ??= 1;
-    for (const [event, wanted] of Object.entries(expectedHooks(target, command))) {
+    const templates = expectedHooks(target, command, runtime);
+    for (const event of new Set([...Object.keys(templates), ...Object.keys(hooks)])) {
+        const wanted = templates[event];
+        if (!wanted && !Array.isArray(hooks[event]))
+            continue;
         const list = hooks[event] === undefined ? [] : hooks[event];
         if (!Array.isArray(list))
             throw new Error(`Expected an array for ${event} in ${file}. No changes written.`);
         const keep = [];
+        let custom = {};
         for (const item of list) {
             const entry = object(item, file);
-            if (ownedCommand(entry.command, target))
+            if (ownedCommand(entry.command, target)) {
+                custom = entry;
                 continue;
+            }
             if (entry.hooks !== undefined && !Array.isArray(entry.hooks)) {
                 throw new Error(`Expected a hooks array for ${event} in ${file}. No changes written.`);
             }
             if (Array.isArray(entry.hooks)) {
                 const other = entry.hooks.filter((h) => !ownedCommand(h?.command, target));
                 if (other.length !== entry.hooks.length) {
+                    custom = entry;
                     if (other.length)
                         keep.push({ ...entry, hooks: other });
                     continue;
@@ -116,8 +132,18 @@ function editHooks(doc, target, file, command, remove) {
             }
             keep.push(item);
         }
-        if (!remove)
-            keep.push(wanted);
+        if (!remove && wanted) {
+            const next = { ...custom, ...wanted };
+            for (const key of ["timeout", "loop_limit"]) {
+                if (Object.hasOwn(custom, key))
+                    next[key] = custom[key];
+            }
+            if (Array.isArray(custom.hooks) && Array.isArray(wanted.hooks)) {
+                const prior = custom.hooks.find(h => ownedCommand(h?.command, target));
+                next.hooks = [{ ...prior, ...wanted.hooks[0] }];
+            }
+            keep.push(next);
+        }
         if (keep.length)
             hooks[event] = keep;
         else if (list.length)
@@ -128,7 +154,7 @@ function editHooks(doc, target, file, command, remove) {
     else if (hadHooks)
         delete doc[key];
 }
-function editMcp(doc, file, remove) {
+function editMcp(doc, file, remove, runtime) {
     const servers = doc.mcpServers === undefined ? {} : object(doc.mcpServers, file);
     const existing = servers.redhand;
     if (remove && existing === undefined)
@@ -140,7 +166,7 @@ function editMcp(doc, file, remove) {
             (item.command === "npx" && args.some(a => /^redhand(@[\w.-]+)?$/.test(String(a))))))
             throw new Error(`Unrecognized MCP server named redhand in ${file}. No changes written.`);
     }
-    const cli = getCli();
+    const cli = getCli(runtime);
     if (remove)
         delete servers.redhand;
     else
@@ -150,7 +176,7 @@ function editMcp(doc, file, remove) {
     else
         delete doc.mcpServers;
 }
-function planGit(base, options, edits) {
+function planGit(base, options, edits, runtime) {
     if (options.scope === "global" || !fs.existsSync(path.join(base, ".git")))
         return "No project Git directory.";
     const hookDir = path.join(base, ".git", "hooks");
@@ -176,7 +202,7 @@ function planGit(base, options, edits) {
         if (!/^#![^\n]*\b(?:ba|z|da)?sh(?:\s|$)/.test(body)) {
             return "Existing pre-commit hook uses a different interpreter. Add Redhand manually.";
         }
-        const shell = getCli().shell;
+        const shell = getCli(runtime).shell;
         const check = `${shell} check --mode git --staged${options.observe ? " --observe || :" : " || exit $?"}`;
         const end = body.indexOf("\n") < 0 ? body.length : body.indexOf("\n");
         body = `${body.slice(0, end)}\n${marker}\n${check}\n# end redhand-pre-commit\n${body.slice(end + 1)}`;
@@ -185,14 +211,14 @@ function planGit(base, options, edits) {
         edits.push({ file, before, after: body || null, executable: true });
     return undefined;
 }
-function planTarget(options, target) {
+export function planTarget(options, target, runtime) {
     const global = options.scope === "global";
     const base = global ? os.homedir() : path.resolve(options.cwd);
     const root = rootFor(base, global, target);
     const edits = [];
     const remove = Boolean(options.uninstall);
     const action = { target, status: "skipped", path: root };
-    const cli = getCli();
+    const cli = getCli(runtime);
     const command = `${cli.shell} hook --platform ${target}${options.observe ? " --observe" : ""}`;
     function json(file, edit) {
         const before = read(file);
@@ -217,14 +243,14 @@ function planTarget(options, target) {
         if (before !== after)
             edits.push({ file, before, after });
     }
-    const asset = (rel) => fs.readFileSync(path.join(packageRoot, rel), "utf8");
+    const asset = (rel) => fs.readFileSync(path.join(runtime?.source ?? packageRoot, rel), "utf8");
     if (target === "git") {
-        action.note = planGit(base, options, edits);
+        action.note = planGit(base, options, edits, runtime);
     }
     else {
         const filename = target === "claude" ? "settings.json" : "hooks.json";
         const hooksPath = path.join(root, filename);
-        json(hooksPath, (doc) => editHooks(doc, target, hooksPath, command, remove));
+        json(hooksPath, (doc) => editHooks(doc, target, hooksPath, command, remove, runtime));
         const skill = "skills/redhand/SKILL.md";
         const skillRoot = target === "codex" ? path.join(base, ".agents") : root;
         const signature = /^---\r?\nname: redhand\r?\n[\s\S]*?\n# Redhand(?: Verification Workflow)?\r?\n/;
@@ -237,7 +263,7 @@ function planTarget(options, target) {
         }
         if (target === "cursor" || target === "antigravity") {
             const mcp = path.join(root, target === "cursor" ? "mcp.json" : "mcp_config.json");
-            json(mcp, (doc) => editMcp(doc, mcp, remove));
+            json(mcp, (doc) => editMcp(doc, mcp, remove, runtime));
             const rules = asset("rules/AGENTS.md");
             if (target === "cursor") {
                 const body = "---\ndescription: Redhand integrity checks for coding agents\nalwaysApply: true\n---\n\n";
@@ -252,7 +278,7 @@ function planTarget(options, target) {
                 }
                 manage(plugin, asset("plugin.json"), /"name"\s*:\s*"redhand"/);
                 const file = path.join(root, "assets/logo.jpg");
-                const logo = fs.readFileSync(path.join(packageRoot, "assets/logo.jpg"), "base64");
+                const logo = fs.readFileSync(path.join(runtime?.source ?? packageRoot, "assets/logo.jpg"), "base64");
                 if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink())
                     throw new Error(`Symbolic link at ${file}`);
                 const before = fs.existsSync(file) ? fs.readFileSync(file, "base64") : null;
@@ -271,7 +297,7 @@ function planTarget(options, target) {
         action.note ??= remove ? "No managed entries found." : "Already configured.";
     return { action, edits };
 }
-function write(edit, content) {
+export function write(edit, content) {
     if (content === null) {
         fs.rmSync(edit.file, { force: true });
         return;
@@ -323,6 +349,42 @@ export function runInstall(options) {
     }
     return actions;
 }
+// Identify the active engine without running any command from project settings.
+function installedRuntime(raw, target) {
+    const commands = [];
+    const modes = new Set();
+    if (target === "git") {
+        const command = raw.match(/^# redhand-pre-commit\r?\n(.+?) check --mode git/m)?.[1];
+        if (command)
+            commands.push(command);
+    }
+    else {
+        JSON.parse(raw.replace(/^\uFEFF/, ""), (key, value) => {
+            if (key === "command" && ownedCommand(value, target)) {
+                commands.push(value.split(" hook --platform ")[0]);
+                modes.add(value.endsWith("--observe"));
+            }
+            return value;
+        });
+    }
+    const unique = [...new Set(commands)];
+    if (unique.length !== 1 || modes.size > 1)
+        return { channel: "mixed" };
+    const command = unique[0];
+    if (command.startsWith("npx "))
+        return { channel: "npx", installed: command.match(/@(\d+\.\d+\.\d+)$/)?.[1] };
+    const dir = command.match(/^node "(.+)\/dist\/cli\.js"$/)?.[1]?.replace(/\\(["$`])/g, "$1");
+    if (!dir)
+        return { channel: "local" };
+    const current = path.resolve(dir);
+    const managed = path.dirname(current) === path.join(os.homedir(), ".redhand", "updates", "versions")
+        && /^v\d+\.\d+\.\d+$/.test(path.basename(current));
+    if (managed || current === packageRoot) {
+        const runtime = { source: current, destination: current };
+        return { channel: managed ? "managed" : "local", installed: managed ? path.basename(current).slice(1) : version, runtime };
+    }
+    return { channel: "local" };
+}
 export function doctor(options) {
     const base = options.scope === "global" ? os.homedir() : path.resolve(options.cwd);
     const diagnostics = targets(options).map((target) => {
@@ -337,10 +399,11 @@ export function doctor(options) {
             if (!missing.edits.some(e => e.file === file))
                 return { target, status: "missing", file };
             const observe = raw.includes(target === "git" ? "--staged --observe" : `hook --platform ${target} --observe`);
-            const plan = planTarget({ ...options, observe, uninstall: false }, target);
+            const { channel, installed, runtime } = installedRuntime(raw, target);
+            const plan = planTarget({ ...options, observe, uninstall: false }, target, runtime);
             const pending = plan.edits.map(e => e.file);
             return {
-                target, file, status: pending.length ? "needs-update" : "configured",
+                target, file, channel, installed, status: pending.length ? "needs-update" : "configured",
                 mode: observe ? "observe" : "enforce", pending,
             };
         }

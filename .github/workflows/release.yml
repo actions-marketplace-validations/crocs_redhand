@@ -1,0 +1,83 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: redhand-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'crocs/redhand'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Validate the release tag and version
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]]
+          git merge-base --is-ancestor HEAD origin/main
+          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+          test "$(node dist/cli.js --version)" = "${GITHUB_REF_NAME#v}"
+      - name: Package the committed build
+        run: |
+          set -euo pipefail
+          node scripts/package-github.mjs release
+          unzip -p release/redhand-portable.zip redhand/portable.json | jq -e '.files["dist/cli.js"]'
+          unzip -p release/redhand-skill.zip redhand/SKILL.md | cmp - skills/redhand/SKILL.md
+          (cd release && sha256sum --check SHA256SUMS)
+      - name: Sign provenance for release assets
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: 'release/*'
+      - name: Verify the portable archive with the updater's trust policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for delay in 0 5 15; do
+            sleep "$delay"
+            if gh attestation verify release/redhand-portable.zip --repo crocs/redhand \
+              --signer-workflow crocs/redhand/.github/workflows/release.yml \
+              --source-ref "$GITHUB_REF" --source-digest "$(git rev-parse HEAD)" \
+              --deny-self-hosted-runners; then exit 0; fi
+          done
+          exit 1
+      - name: Publish the complete asset set
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          notes="releases/$tag.md"
+          args=(--generate-notes)
+          if test -f "$notes"; then args=(--notes-file "$notes"); fi
+          if gh release view "$tag" --json isDraft > "$RUNNER_TEMP/previous.json"; then
+            jq -e .isDraft "$RUNNER_TEMP/previous.json"
+            gh release upload "$tag" release/* --clobber
+          else
+            gh release create "$tag" --draft --verify-tag --title "Redhand $tag" "${args[@]}" release/*
+          fi
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [[ "$(printf '%s\n' "$latest" "$tag" | sort -V | tail -1)" == "$tag" ]]; then
+            gh release edit "$tag" --draft=false --latest
+          else
+            gh release edit "$tag" --draft=false --latest=false
+          fi

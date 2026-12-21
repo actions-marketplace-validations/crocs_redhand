@@ -1,6 +1,6 @@
 {
   "name": "redhand",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Review changes for weakened tests and broken callers before Codex finishes a turn.",
   "skills": "./skills/",
   "hooks": "./hooks/codex-hooks.json",
