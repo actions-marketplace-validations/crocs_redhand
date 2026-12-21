@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="#checkout-demo"><strong>▶ Watch demo</strong></a> &nbsp;·&nbsp;
   <a href="#install-from-github"><strong>Install</strong></a> &nbsp;·&nbsp;
   <a href="#codex">Codex</a> &nbsp;·&nbsp;
   <a href="#claude-code">Claude Code</a> &nbsp;·&nbsp;
@@ -156,6 +157,14 @@ npx redhand install --target codex --observe
 The registry and GitHub can have different releases. An installer launched through `npx` may configure hooks to use a pinned npm version. Choose the portable installer or a native plugin to avoid registry lookups.
 
 </details>
+
+## Checkout demo
+
+**All three tests pass. The customer still pays $6 too much.** Watch Redhand flag the weakened assertion and see the same cart after the fix.
+
+https://github.com/user-attachments/assets/71410eb5-1f64-4e66-9f8d-cb8f43981e43
+
+*32 seconds · Scripted edits. The cart, Node.js tests and Redhand Stop hook ran locally.*
 
 ## Try it on your code
 
