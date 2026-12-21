@@ -15,6 +15,22 @@ export interface InstallAction {
     path: string;
     note?: string;
 }
+export interface Runtime {
+    source: string;
+    destination: string;
+}
+export interface Edit {
+    file: string;
+    before: string | null;
+    after: string | null;
+    executable?: boolean;
+    binary?: boolean;
+}
+export declare function planTarget(options: InstallOptions, target: Target, runtime?: Runtime): {
+    action: InstallAction;
+    edits: Edit[];
+};
+export declare function write(edit: Edit, content: string | null): void;
 export declare function runInstall(options: InstallOptions): InstallAction[];
 export declare function doctor(options: InstallOptions): {
     version: string;
@@ -28,6 +44,8 @@ export declare function doctor(options: InstallOptions): {
         target: Target;
         status: string;
         file: string;
+        channel?: undefined;
+        installed?: undefined;
         mode?: undefined;
         pending?: undefined;
         reason?: undefined;
@@ -39,6 +57,8 @@ export declare function doctor(options: InstallOptions): {
         } | undefined;
         target: Target;
         file: string;
+        channel: string;
+        installed: string | undefined;
         status: string;
         mode: string;
         pending: string[];
@@ -53,6 +73,8 @@ export declare function doctor(options: InstallOptions): {
         file: string;
         status: string;
         reason: string;
+        channel?: undefined;
+        installed?: undefined;
         mode?: undefined;
         pending?: undefined;
     })[];

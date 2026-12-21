@@ -21,6 +21,7 @@ Usage:
   redhand blast <file>              Show exported symbols and every dependent file
   redhand snapshot [dir] [--clear]  Capture or clear baseline snapshot for a non-Git folder
   redhand install [options]         Install hooks, skills, and MCP config into your agents
+  redhand update [options]         Upgrade installed hooks or restore the last update
   redhand doctor [options]          Inspect installed hook and skill configuration
   redhand report [dir] [--clear]    Show or clear the latest report (optional --session <id>)
   redhand uninstall [options]       Remove Redhand entries from agent settings or Git
@@ -40,7 +41,9 @@ Options:
   --no-color                        Disable ANSI colors
   --target <all|antigravity|claude|codex|cursor|git>
   --scope <project|global>          Install scope (default: project)
-  --dry-run                        Preview install or uninstall without writing
+  --check-updates                  Opt in to a daily GitHub release check with doctor
+  --rollback                       Undo the last update in the chosen scope offline
+  --dry-run                        Preview install, uninstall or update without writing
   --observe                        Record hook findings without blocking the agent
   -v, --version                     Print version
   -h, --help                        Show help
@@ -48,6 +51,7 @@ Options:
 const KNOWN_COMMANDS = new Set([
     "demo",
     "doctor",
+    "update",
     "report",
     "uninstall",
     "check",
@@ -69,6 +73,8 @@ const BOOL_FLAGS = new Set([
     "clear",
     "staged",
     "dry-run",
+    "check-updates",
+    "rollback",
     "observe",
 ]);
 const VALID_MODES = new Set(["auto", "git", "snapshot", "scan"]);
@@ -169,14 +175,24 @@ async function main() {
     const observe = boolFlag(flags, "observe");
     const dryRun = boolFlag(flags, "dry-run");
     const json = stringFlag(flags, "format") === "json";
-    if (dryRun && command !== "install" && command !== "uninstall")
-        failCli("Use --dry-run with install or uninstall.");
+    if (dryRun && !["install", "uninstall", "update"].includes(command))
+        failCli("Use --dry-run with install, uninstall or update.");
+    if (flags.has("check-updates") && command !== "doctor")
+        failCli("--check-updates requires doctor.");
+    if (flags.has("rollback") && command !== "update")
+        failCli("--rollback requires update.");
+    if (command === "update") {
+        for (const flag of flags.keys()) {
+            if (!["dry-run", "rollback", "scope", "target", "format", "no-color"].includes(flag))
+                failCli(`Unsupported update option --${flag}.`);
+        }
+    }
     if (observe && !["install", "hook", "check"].includes(command))
         failCli("--observe requires install, hook or check.");
-    if (["install", "uninstall", "doctor", "demo"].includes(command) && positionals.length) {
+    if (["install", "uninstall", "update", "doctor", "demo"].includes(command) && positionals.length) {
         failCli(`Unexpected argument '${positionals[0]}'. Use --target for integrations.`);
     }
-    if (["report", "doctor", "demo"].includes(command) && !["terminal", "json"].includes(stringFlag(flags, "format") ?? "terminal")) {
+    if (["report", "update", "doctor", "demo"].includes(command) && !["terminal", "json"].includes(stringFlag(flags, "format") ?? "terminal")) {
         failCli(`${command} supports --format terminal or json.`);
     }
     if (command === "demo") {
@@ -265,7 +281,7 @@ async function main() {
         }
         return;
     }
-    if (["install", "uninstall", "doctor"].includes(command)) {
+    if (["install", "uninstall", "update", "doctor"].includes(command)) {
         const target = stringFlag(flags, "target") ?? "all";
         const scope = stringFlag(flags, "scope") ?? "project";
         validateChoice("target", target, VALID_TARGETS);
@@ -273,11 +289,44 @@ async function main() {
         if (target === "git" && scope === "global")
             failCli("Git hooks require --scope project.");
         const options = { cwd: process.cwd(), target: target, scope: scope };
+        if (command === "update") {
+            const { update } = await import("./installer/update.js");
+            const result = await update({ ...options, dryRun, rollback: boolFlag(flags, "rollback") });
+            if (json)
+                process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+            else {
+                const lines = [`Redhand update  /  ${result.status}  /  ${scope}`];
+                if ("latest" in result) {
+                    lines.push(`CLI ${result.current} (${result.channel})  ·  latest ${result.latest}`);
+                    for (const t of result.targets)
+                        lines.push(`  ${t.target} (${t.mode})  ${t.channel} ${t.installed ?? ""}`);
+                    lines.push(`Engine: ${path.join(result.destination, "dist", "cli.js")}`);
+                }
+                if ("backup" in result)
+                    lines.push(`Backup: ${result.backup}`);
+                if ("hints" in result)
+                    lines.push(...result.hints);
+                if ("files" in result)
+                    for (const file of result.files)
+                        lines.push("  " + file);
+                if (["updated", "rolled-back"].includes(result.status))
+                    lines.push("Restart the agent and review hook permissions.");
+                process.stdout.write(lines.join("\n") + "\n");
+            }
+            return;
+        }
         if (command === "doctor") {
-            const result = doctor(options);
+            const check = flags.has("check-updates") ? boolFlag(flags, "check-updates") : process.env.REDHAND_CHECK_UPDATES === "1";
+            const update = check ? await (await import("./installer/releases.js")).notification(VERSION) : undefined;
+            const result = { ...doctor(options), update };
             const lines = result.diagnostics.map(d => `${d.target.padEnd(13)}${d.status}${d.mode ? " (" + d.mode + ")" : ""}   ${d.reason ?? d.file}` +
+                (d.channel ? `  ${d.channel} ${d.installed ?? ""}` : "") +
                 (d.lastEvent ? `  last event ${d.lastEvent.event} at ${d.lastEvent.at} (v${d.lastEvent.version})`
                     : d.target === "git" ? "" : "  no recent hook event"));
+            if (update)
+                lines.push(update.status === "available"
+                    ? `Redhand v${update.latest} available (CLI v${VERSION}). Preview with redhand update --dry-run.`
+                    : `Update check: ${update.status} (CLI v${VERSION}).`);
             lines.push("Past activity does not confirm current hook trust. Review permissions in your agent.");
             process.stdout.write((json ? JSON.stringify(result, null, 2) : lines.join("\n")) + "\n");
             if (!result.diagnostics.some(d => d.status === "configured") ||

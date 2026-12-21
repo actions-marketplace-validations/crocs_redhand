@@ -1,6 +1,6 @@
 {
   "name": "redhand",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Catch coding agents weakening tests, hiding errors and breaking callers before they finish. Local CLI and hooks for Claude Code, Codex, Cursor and Antigravity.",
   "license": "MIT",
   "repository": {
@@ -48,7 +48,7 @@
     "benchmark:latency": "node bench/latency.mjs",
     "clean": "node -e \"const fs=require('fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('.test-dist',{recursive:true,force:true})\"",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
-    "test": "npm run clean && npm run build && tsc -p tsconfig.test.json && node --test .test-dist/tests/detectors.test.js .test-dist/tests/workspace-hooks-mcp.test.js",
+    "test": "npm run clean && npm run build && tsc -p tsconfig.test.json && node --test .test-dist/tests/detectors.test.js .test-dist/tests/workspace-hooks-mcp.test.js .test-dist/tests/updates.test.js",
     "prepublishOnly": "npm test"
   },
   "engines": {

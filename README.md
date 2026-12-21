@@ -19,7 +19,8 @@
   <a href="#antigravity">Antigravity</a> &nbsp;·&nbsp;
   <a href="#cursor">Cursor</a> &nbsp;·&nbsp;
   <a href="#try-it-on-your-code">CLI</a> &nbsp;·&nbsp;
-  <a href="#what-gets-caught">Detection rules</a> &nbsp;·&nbsp;
+  <a href="#update-redhand">Updates</a> &nbsp;·&nbsp;
+  <a href="#what-gets-caught">Rules</a> &nbsp;·&nbsp;
   <a href="./bench/README.md">Benchmarks</a>
 </p>
 
@@ -29,14 +30,14 @@ Redhand checks the diff locally and points Claude Code, Codex, Cursor or Antigra
 
 ## Install from GitHub
 
-Choose one setup per agent. **Both downloads work without npm.**
+Choose one setup per agent. **Both downloads work without npm.** Download the latest release below or [choose a specific version](https://github.com/crocs/redhand/releases).
 
 | Setup | What you get | Requires |
 | --- | --- | --- |
-| [Review skill ↓](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-skill.zip) | Ask your agent to check whether a change still catches the original bug | An agent that reads `SKILL.md` |
-| [Portable CLI and hooks ↓](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-portable.zip) | Automatic checks at Stop, local reports and a runnable demo | Node.js 20+ |
+| [Review skill ↓](https://github.com/crocs/redhand/releases/latest/download/redhand-skill.zip) | Ask your agent to check whether a change still catches the original bug | An agent that reads `SKILL.md` |
+| [Portable CLI and hooks ↓](https://github.com/crocs/redhand/releases/latest/download/redhand-portable.zip) | Automatic checks at Stop, local reports and a runnable demo | Node.js 20+ |
 
-The review skill works without Node.js. Use [GitHub CLI with skill support](https://cli.github.com/manual/gh_skill_install) from your project directory or extract the [skill ZIP](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-skill.zip) into the folder for your agent. Add `--scope user` to a `gh skill install` command for a personal installation across projects.
+The review skill works without Node.js. Use [GitHub CLI with skill support](https://cli.github.com/manual/gh_skill_install) from your project directory or extract the [skill ZIP](https://github.com/crocs/redhand/releases/latest/download/redhand-skill.zip) into the folder for your agent. Add `--scope user` to a `gh skill install` command for a personal installation across projects.
 
 For automatic checks, choose the plugin for your agent and install Node.js 20+. If your client lacks plugin support or you want observation mode, use the [portable installer](#portable-installer).
 
@@ -53,7 +54,7 @@ gh skill install crocs/redhand redhand --agent codex
 Alternatively, paste this into Codex to use its built-in installer.
 
 ```text
-$skill-installer install https://github.com/crocs/redhand/tree/v1.4.1/skills/redhand
+$skill-installer install https://github.com/crocs/redhand/tree/v1.5.0/skills/redhand
 ```
 
 **For automatic checks**, run these commands in a terminal with a Codex CLI that supports plugins.
@@ -89,9 +90,9 @@ Start a new local session and review the plugin permissions. The plugin runs the
 gh skill install crocs/redhand redhand --agent antigravity
 ```
 
-Check for `.agents/skills/redhand/SKILL.md`. Open a new conversation in the Antigravity app and type `/redhand`. For a global manual install, place the `redhand` folder from the [skill ZIP](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-skill.zip) in `~/.gemini/config/skills/`.
+Check for `.agents/skills/redhand/SKILL.md`. Open a new conversation in the Antigravity app and type `/redhand`. For a global manual install, place the `redhand` folder from the [skill ZIP](https://github.com/crocs/redhand/releases/latest/download/redhand-skill.zip) in `~/.gemini/config/skills/`.
 
-**For automatic checks**, use the full plugin instead. Extract [redhand-portable.zip](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-portable.zip) into your home directory. Open a terminal in the project you want to protect, then preview and install in observation mode.
+**For automatic checks**, use the full plugin instead. Extract [redhand-portable.zip](https://github.com/crocs/redhand/releases/latest/download/redhand-portable.zip) into your home directory. Open a terminal in the project you want to protect, then preview and install in observation mode.
 
 ```sh
 node "$HOME/redhand/dist/cli.js" install --target antigravity --dry-run
@@ -123,10 +124,10 @@ gh skill install crocs/redhand redhand --agent cursor
 
 ### Portable installer
 
-Download [redhand-portable.zip](https://github.com/crocs/redhand/releases/download/v1.4.1/redhand-portable.zip) and extract it into your home directory. Or put the same prebuilt CLI there with Git.
+Download [redhand-portable.zip](https://github.com/crocs/redhand/releases/latest/download/redhand-portable.zip) and extract it into your home directory. Or put the same prebuilt CLI there with Git.
 
 ```sh
-git clone --depth 1 --branch v1.4.1 https://github.com/crocs/redhand.git "$HOME/redhand"
+git clone --depth 1 --branch v1.5.0 https://github.com/crocs/redhand.git "$HOME/redhand"
 ```
 
 From the project you want to check, run the following with Node.js 20+ in PowerShell, Bash or Zsh.
@@ -206,6 +207,34 @@ redhand uninstall --target codex
 ```
 
 `doctor` shows configuration status and the last hook event seen in this workspace, including the handler version. Check trust in your agent. Observation mode records findings and lets the agent continue.
+
+## Update Redhand
+
+A release on GitHub does not replace a copy already on your machine. Use the method you installed with.
+
+| Installation | Update path |
+| --- | --- |
+| [GitHub CLI skill](https://cli.github.com/manual/gh_skill_update) | `gh skill update redhand --dry-run`, then `gh skill update redhand`. Pinned skills stay pinned. |
+| Skill ZIP or Codex skill installer | Review changes and replace the old skill folder from the [latest skill ZIP](https://github.com/crocs/redhand/releases/latest/download/redhand-skill.zip). Preserve any local edits. |
+| [Claude Code plugin](https://code.claude.com/docs/en/plugins/install) | `claude plugin update redhand@crocs`. Optional automatic updates are in `/plugin` → Marketplaces → crocs. |
+| [Codex plugin](https://developers.openai.com/plugins/build/plugins) | `codex plugin marketplace upgrade crocs` refreshes the catalog. Check the installed version in `codex plugin list --json` and restart the client. |
+| Portable installer or CLI-managed hooks | Use the commands below from your project. |
+
+**First upgrade from v1.4.1 or earlier.** The old CLI has no updater. Unpack [the latest portable ZIP](https://github.com/crocs/redhand/releases/latest/download/redhand-portable.zip) in a fresh location. Run its `dist/cli.js` with `update --dry-run` from your project, then `update` to migrate existing hooks. Keep the old directory until you confirm the new setup works. Do not enable a second plugin for the same agent.
+
+```sh
+redhand doctor --check-updates   # Opt in to a version notice
+redhand update --dry-run        # Look up the release and show affected targets
+redhand update                  # Verify and apply, keeping observe/enforce modes
+redhand update --rollback       # Restore the last update offline
+```
+
+For a portable install, substitute `node "$HOME/redhand/dist/cli.js"` for `redhand`. Add `--scope global` for user-level settings or `--target codex` to refresh just that project's Codex integration. Other supported targets include `claude`, `cursor`, `antigravity` and project Git hooks. Restart the agent and review its trust settings after changing hooks.
+
+- **Notifications are opt-in.** Set `REDHAND_CHECK_UPDATES=1` for a notice when you run `doctor`. It caches the result for 24 hours, including failed checks. `REDHAND_OFFLINE=1` disables update requests. Hooks never check for updates. An explicit `update` or `update --dry-run` asks GitHub for the current stable tag directly.
+- **Verification.** Applying updates requires a signed-in [GitHub CLI with attestation verification](https://cli.github.com/manual/gh_attestation_verify) and Windows `tar.exe` or `unzip` on macOS/Linux. Redhand checks SHA-256 and verifies GitHub Actions provenance for the official repository, release workflow, tag and commit before extraction. Verification failure stops the update. No npm login is required.
+- **Scope.** The portable ZIP contains `portable.json`. Its CLI updates that shared engine in place, so other projects pointing to it also use the new engine. Run the update in each project to refresh its copied files. Git and npm installs leave the original checkout or package untouched and switch configured hooks to a versioned engine in `~/.redhand/updates/versions/`. The CLI prints that path. Use your package manager for the original CLI itself.
+- **Recovery.** The latest update for each project or global scope has a local rollback record in `~/.redhand/updates/rollback/`. It can contain settings and older code. Protect this directory. Preview with `update --rollback --dry-run`. Run rollback from the same scope. A conflicting local edit stops the restore before changes are written. Retain older engine folders while any hooks depend on them.
 
 ## Follow a retry
 
@@ -364,7 +393,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: crocs/redhand@v1.4.0
+      - uses: crocs/redhand@v1.5.0
         with:
           base-ref: ${{ github.event.pull_request.base.sha }}
 ```
